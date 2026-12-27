@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -7,19 +7,24 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 namespace Luna {
  internal sealed class NetworkSettingsLayout {
-  internal RectangleF Theme,LaunchAtLogin,ConnectAtLogin,Kill,Add,Previous,Next,Recovery;
+  internal RectangleF LaunchAtLogin,ConnectAtLogin,Kill,Add,Previous,Next,Recovery;
+  internal readonly RectangleF[] Themes=new RectangleF[3];
+  internal static readonly string[] ThemeActions={"theme-dark","theme-light","theme-black"};
+  internal static readonly string[] ThemeTitles={"Тёмная","Светлая","Чёрная"};
+  internal const int ThemeFocus=64;
   internal RectangleF General,Protection,Routing,RouteHint,SessionNotice,ScopeApps,ScopeSites;
   internal RectangleF[] Modes=new RectangleF[3],Rows=new RectangleF[3],Remove=new RectangleF[3];
   internal NetworkSettingsLayout(DashboardLayout d) {
    float x=d.SettingsPage.X+24,w=d.SettingsPage.Width-48,y=d.SettingsPage.Y;
    float left=Math.Min(370,w*.40f),rx=x+left+16,rw=w-left-16;
-   SessionNotice=new RectangleF(d.SettingsPage.X+160,y+64,d.SettingsPage.Width-184,20);
+   SessionNotice=new RectangleF(d.SettingsPage.X+160,y+68,d.SettingsPage.Width-184,18);
    General=new RectangleF(x,SessionNotice.Bottom+16,left,168);
    Protection=new RectangleF(x,General.Bottom+16,left,204);
    Routing=RectangleF.FromLTRB(rx,General.Top,rx+rw,Protection.Bottom);
    ScopeApps=new RectangleF(Routing.Right-224,Routing.Top+8,126,31);
    ScopeSites=new RectangleF(Routing.Right-94,Routing.Top+8,80,31);
-   Theme=new RectangleF(x+14,General.Y+44,left-28,36);
+   float optionWidth=(left-28-8)/3;
+   for(int i=0;i<Themes.Length;i++) Themes[i]=new RectangleF(x+14+i*(optionWidth+4),General.Y+44,optionWidth,36);
    LaunchAtLogin=new RectangleF(x+14,General.Y+84,left-28,36);
    ConnectAtLogin=new RectangleF(x+14,General.Y+124,left-28,36);
    Kill=new RectangleF(x+14,Protection.Y+46,left-28,40);
@@ -39,16 +44,31 @@ namespace Luna {
    var p=details.Network??new NetworkPolicy(); var l=new NetworkSettingsLayout(d); var page=d.SettingsPage;
    Dashboard.Card(g,page);
    Dashboard.Button(g,d.Back,new UiAction("← Назад") {Enabled=true},"back",hot,pressed,focus,false);
-   Dashboard.Label(g,"Настройки",new RectangleF(page.X+160,page.Y+24,260,40),24,Palette.Text);
-   if(details.NetworkSessionActive)
-    Dashboard.Label(g,"Сетевые настройки вступят в силу после переподключения",l.SessionNotice,13,Palette.Muted);
+   var tabs=new DiagnosticsLayout(d);
+   Dashboard.Button(g,tabs.Network,new UiAction("Настройки") {Enabled=true},"settings-network",hot,pressed,-1,!details.DiagnosticsPage);
+   Dashboard.Button(g,tabs.Diagnostics,new UiAction("Диагностика") {Enabled=true},"settings-diagnostics",hot,pressed,-1,details.DiagnosticsPage);
+   if(focus==50 || focus==51) Dashboard.Line(g,RectangleF.Inflate(focus==50?tabs.Network:tabs.Diagnostics,2,2),Palette.Muted,10);
+   if(details.DiagnosticsPage) {
+    DiagnosticsView.Draw(g,tabs,details,hot,pressed,focus);
+    return;
+   }
+   if(details.PolicyChanged)
+    Dashboard.Label(g,"Новые правила вступят в силу после переподключения",l.SessionNotice,13,Palette.Text);
    Section(g,l.General,"Приложение");
    Section(g,l.Protection,"Защита соединения");
    Section(g,l.Routing,"Раздельный VPN");
    Dashboard.Button(g,l.ScopeApps,new UiAction("Приложения") {Enabled=details.NetworkEditAllowed},"split-apps",hot,pressed,-1,!p.ByDomain);
    Dashboard.Button(g,l.ScopeSites,new UiAction("Сайты") {Enabled=details.NetworkEditAllowed},"split-sites",hot,pressed,-1,p.ByDomain);
    if(focus==38 || focus==39) Dashboard.Line(g,RectangleF.Inflate(focus==38?l.ScopeApps:l.ScopeSites,2,2),Palette.Muted,10);
-   Toggle(g,l.Theme,"Светлая тема",details.Light,hot=="theme",focus==15);
+   for(int i=0;i<l.Themes.Length;i++) {
+    var r=l.Themes[i]; var id=NetworkSettingsLayout.ThemeActions[i];
+    bool selected=i==(int)details.Theme,hover=hot==id && details.NetworkEditAllowed;
+    var background=selected?Palette.Accent:hover?Palette.Hover:Palette.Input;
+    Dashboard.Fill(g,r,pressed==id?Palette.Selection:background,18);
+    if(!selected) Dashboard.Line(g,r,hover?Palette.Muted:Palette.Border,18);
+    Dashboard.Label(g,NetworkSettingsLayout.ThemeTitles[i],r,13,selected && pressed!=id?Palette.OnAccent:Palette.Text,selected,true);
+    if(focus==NetworkSettingsLayout.ThemeFocus+i) Dashboard.Line(g,RectangleF.Inflate(r,2,2),Palette.Text,20);
+   }
    if(details.Installed) {
     Toggle(g,l.LaunchAtLogin,"Запуск при входе в Windows",details.LaunchAtLogin,hot=="launch-at-login",focus==27);
     Toggle(g,l.ConnectAtLogin,"VPN при автозапуске",details.ConnectAtLogin,hot=="connect-at-login",focus==28);
@@ -58,7 +78,8 @@ namespace Luna {
    string routeHint=p.Mode=="all"?"Список ниже применяется в двух выборочных режимах.":
     (p.ByDomain?(p.Mode=="include"?"Сайты из списка и их поддомены идут через VPN.":"Сайты из списка и их поддомены идут напрямую."):
      (p.Mode=="include"?"Только приложения из списка используют VPN.":"Приложения из списка выходят в интернет напрямую."));
-   Dashboard.Label(g,routeHint,l.RouteHint,13,Palette.Muted,false,false,true);
+   if(p.NeedsSelection) routeHint=p.SelectionHint+" для подключения.";
+   Dashboard.Label(g,routeHint,l.RouteHint,13,p.NeedsSelection?Palette.Text:Palette.Muted,false,false,true);
    var entries=p.RoutingEntries;
    if(entries.Count==0) Dashboard.Label(g,p.ByDomain?"Сайтов в списке пока нет":"Приложений в списке пока нет",new RectangleF(l.Rows[0].X,l.Rows[0].Y+20,l.Rows[0].Width,40),14,Palette.Muted,false,true);
    for(int i=0;i<3;i++) {
@@ -108,8 +129,16 @@ namespace Luna {
  public sealed partial class MainForm {
   bool IsNetworkAction(string id) { return id.StartsWith("route-") || id.StartsWith("app-remove:") || id=="split-apps" || id=="split-sites" || id=="app-add" || id=="apps-prev" || id=="apps-next" || id=="kill" || id=="network-recover" || id=="launch-at-login" || id=="connect-at-login"; }
   string NetworkSettingsHit(PointF point) {
+   var tabs=new DiagnosticsLayout(LayoutNow);
+   if(tabs.Network.Contains(point)) return "settings-network";
+   if(tabs.Diagnostics.Contains(point)) return "settings-diagnostics";
+   if(details.DiagnosticsPage) {
+    if(tabs.Copy.Contains(point)) return "diagnostics-copy";
+    if(tabs.Clear.Contains(point)) return "diagnostics-clear";
+    return "";
+   }
    var l=new NetworkSettingsLayout(LayoutNow);
-   if(l.Theme.Contains(point)) return "theme";
+   for(int i=0;i<l.Themes.Length;i++) if(l.Themes[i].Contains(point)) return NetworkSettingsLayout.ThemeActions[i];
    if(installed && l.LaunchAtLogin.Contains(point)) return "launch-at-login";
    if(installed && l.ConnectAtLogin.Contains(point)) return "connect-at-login";
    if(l.ScopeApps.Contains(point)) return "split-apps";
@@ -121,7 +150,7 @@ namespace Luna {
   }
   bool NetworkActionEnabled(string id) {
    if(!details.SettingsPage) return false;
-   if(id=="launch-at-login" || id=="connect-at-login") return installed && !closing && storageReady;
+   if(id=="launch-at-login" || id=="connect-at-login") return installed && !busy && !closing && storageReady;
    if(id=="apps-prev") return details.AppScroll>0;
    if(id=="apps-next") return details.AppScroll+3<settings.Network.RoutingEntries.Count;
    if(id=="network-recover") return connection==null && !busy && !closing;
@@ -186,8 +215,17 @@ namespace Luna {
   }
   List<Node> NetworkSettingsNodes() {
    var l=new NetworkSettingsLayout(LayoutNow); var nodes=new List<Node>();
-   Action<string,string,RectangleF,AccessibleRole> add=(id,name,r,role)=>nodes.Add(new Node {Id=id,Name=name,Bounds=r,Role=role,Enabled=id=="theme" || NetworkActionEnabled(id)});
-   add("theme","Светлая тема",l.Theme,AccessibleRole.CheckButton);
+   Action<string,string,RectangleF,AccessibleRole> add=(id,name,r,role)=>nodes.Add(new Node {Id=id,Name=name,Bounds=r,Role=role,Enabled=NetworkActionEnabled(id)});
+   var tabs=new DiagnosticsLayout(LayoutNow);
+   foreach(string id in new[]{"settings-network","settings-diagnostics"}) nodes.Add(new Node {Id=id,Name=id=="settings-network"?"Настройки":"Диагностика",Bounds=id=="settings-network"?tabs.Network:tabs.Diagnostics,Role=AccessibleRole.PushButton,Enabled=true});
+   if(details.DiagnosticsPage) {
+    nodes.Add(new Node {Id="diagnostics-copy",Name="Копировать отчёт",Bounds=tabs.Copy,Role=AccessibleRole.PushButton,Enabled=true});
+    nodes.Add(new Node {Id="diagnostics-clear",Name="Очистить журнал",Bounds=tabs.Clear,Role=AccessibleRole.PushButton,Enabled=true});
+    nodes.Add(new Node {Id="diagnostics-report",Name="Журнал диагностики",Bounds=tabs.Report,Role=AccessibleRole.Text,Native=diagnosticsText,Enabled=true});
+    return nodes;
+   }
+   for(int i=0;i<l.Themes.Length;i++)
+    add(NetworkSettingsLayout.ThemeActions[i],NetworkSettingsLayout.ThemeTitles[i]+" тема",l.Themes[i],AccessibleRole.RadioButton);
    if(installed) {
     add("launch-at-login","Запускать при входе в Windows",l.LaunchAtLogin,AccessibleRole.CheckButton);
     add("connect-at-login","Подключать VPN при автозапуске",l.ConnectAtLogin,AccessibleRole.CheckButton);
@@ -198,6 +236,7 @@ namespace Luna {
    string[] modes={"all","include","exclude"},names={sites?"Весь трафик через VPN":"Все приложения","VPN только для выбранных","VPN для всех, кроме выбранных"};
    for(int i=0;i<3;i++) add("route-"+modes[i],names[i],l.Modes[i],AccessibleRole.CheckButton);
    var entries=settings.Network.RoutingEntries;
+   if(settings.Network.NeedsSelection) nodes.Add(new Node {Id="routing-hint",Name=settings.Network.SelectionHint+" для подключения.",Bounds=l.RouteHint,Role=AccessibleRole.StaticText,Enabled=true});
    for(int i=0;i<3;i++) if(details.AppScroll+i<entries.Count) add("app-remove:"+i,"Удалить "+(sites?entries[details.AppScroll+i]:Path.GetFileName(entries[details.AppScroll+i])),l.Remove[i],AccessibleRole.PushButton);
    add("app-add",sites?"Добавить сайт":"Добавить приложение",l.Add,AccessibleRole.PushButton); add("apps-prev","Предыдущие записи",l.Previous,AccessibleRole.PushButton); add("apps-next","Следующие записи",l.Next,AccessibleRole.PushButton);
    add("kill","Kill switch",l.Kill,AccessibleRole.CheckButton); add("network-recover","Восстановить интернет",l.Recovery,AccessibleRole.PushButton); return nodes;

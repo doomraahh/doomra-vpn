@@ -7,20 +7,22 @@ namespace Luna {
    if(string.IsNullOrEmpty(line)) return;
    string text=line.Length>4096?line.Substring(0,4096).ToLowerInvariant():line.ToLowerInvariant();
    if(text.Contains("reality") && (text.Contains("received real certificate") || text.Contains("authentication failed") || text.Contains("invalid connection"))) { lock(gate) { category="ERROR_REALITY"; } return; }
+   if(text.Contains("authentication failed") || text.Contains("invalid password") || text.Contains("invalid user") || text.Contains("unauthorized")) { lock(gate) { if(category!="ERROR_REALITY") category="ERROR_AUTH"; } return; }
    if(!text.Contains("fatal") && !text.Contains("panic:")) return;
    string code="ERROR_CORE";
    if(text.Contains("access is denied") || text.Contains("permission denied") || text.Contains("requires elevation")) code="ERROR_PERMISSION";
    else if(text.Contains("address already in use") || text.Contains("only one usage")) code="ERROR_BIND";
    else if(text.Contains("tun") || text.Contains("wfp") || text.Contains("wintun")) code="ERROR_TUN";
    else if(text.Contains("resolve") || text.Contains("lookup") || text.Contains("dns")) code="ERROR_DNS";
+   else if(text.Contains("certificate") || text.Contains("tls") && text.Contains("handshake")) code="ERROR_TLS";
    else if(text.Contains("invalid") || text.Contains("decode config") || text.Contains("initialize outbound")) code="ERROR_CONFIG";
-   lock(gate) { category=code; }
+   lock(gate) { if(category=="ERROR_CORE" || category=="ERROR_DNS") category=code; }
   }
   internal string Status(int exitCode) { lock(gate) { return category+":"+exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture); } }
   internal static string Category(string status) {
    string[] parts=status.Split(':'); int number;
    if(parts.Length>2 || (parts.Length==2 && !int.TryParse(parts[1],out number))) return "ERROR_WORKER";
-   return new[]{"CONNECTING","SWITCHING","VERIFYING","CONNECTED","RETRYING","BLOCKED","STOPPED","ERROR_CORE","ERROR_CONFIG","ERROR_REALITY","ERROR_NETWORK","ERROR_WORKER","ERROR_TUN","ERROR_PERMISSION","ERROR_BIND","ERROR_DNS","ERROR_STOP"}.Contains(parts[0])?parts[0]:"ERROR_WORKER";
+   return new[]{"CONNECTING","SWITCHING","VERIFYING","CONNECTED","RETRYING","BLOCKED","STOPPED","ERROR_CORE","ERROR_CONFIG","ERROR_REALITY","ERROR_AUTH","ERROR_TLS","ERROR_NETWORK","ERROR_WORKER","ERROR_TUN","ERROR_PERMISSION","ERROR_BIND","ERROR_DNS","ERROR_STOP"}.Contains(parts[0])?parts[0]:"ERROR_WORKER";
   }
   internal static string ExitSuffix(string status) { string[] p=status.Split(':'); int n; return p.Length==2 && int.TryParse(p[1],out n)?" Код выхода: "+n+".":""; }
  }

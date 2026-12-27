@@ -12,6 +12,24 @@ namespace Luna {
   public bool ByDomain;
   public bool KillSwitch;
   internal List<string> RoutingEntries { get { return ByDomain?Domains:Applications; } }
+  internal bool NeedsSelection { get { return Mode=="include" && RoutingEntries.Count==0; } }
+  internal string SelectionHint { get { return ByDomain?"Добавьте хотя бы один сайт":"Добавьте хотя бы одно приложение"; } }
+  internal string Summary {
+   get {
+    string scope="Весь трафик";
+    if(Mode=="include") scope=(ByDomain?"Только сайты":"Только приложения")+" ("+RoutingEntries.Count+")";
+    if(Mode=="exclude" && RoutingEntries.Count>0) scope=(ByDomain?"Все сайты, кроме ":"Все приложения, кроме ")+RoutingEntries.Count;
+    if(NeedsSelection) scope=ByDomain?"Не выбраны сайты":"Не выбраны приложения";
+    return scope+"  ·  Kill switch "+(KillSwitch?"вкл.":"выкл.");
+   }
+  }
+  internal bool SameRules(NetworkPolicy other) {
+   return other!=null && Mode==other.Mode && KillSwitch==other.KillSwitch &&
+    (Mode=="all" || (ByDomain==other.ByDomain && RoutingEntries.SequenceEqual(other.RoutingEntries,StringComparer.OrdinalIgnoreCase)));
+  }
+  internal void RequireSelection() {
+   if(NeedsSelection) throw new SafeException(SelectionHint+" или включите VPN для всего трафика.");
+  }
   public NetworkPolicy Snapshot() {
    if(Mode!="all" && Mode!="include" && Mode!="exclude") throw new SafeException("Неизвестный режим маршрутизации.");
    if(Applications==null || Applications.Count>64) throw new SafeException("Можно выбрать до 64 приложений.");
@@ -86,7 +104,16 @@ namespace Luna {
   }
   internal static string Apply(string json,NetworkPolicy policy,string workerPath) {
    var p=(policy??new NetworkPolicy()).Snapshot();
+   p.RequireSelection();
    var config=Json.Read<Dictionary<string,object>>(json);
+   if(!p.ByDomain && p.Mode=="include") {
+    // Windows DNS Client is shared by selected and direct applications. Do not
+    // make every application's name resolution depend on the proxy, or block
+    // DNS bound to the physical adapter with sing-tun's global WFP filter.
+    if(config.ContainsKey("dns")) ((Dictionary<string,object>)config["dns"])["final"]="bootstrap";
+    if(config.ContainsKey("inbounds")) foreach(Dictionary<string,object> inbound in (System.Collections.IEnumerable)config["inbounds"])
+     if((string)inbound["type"]=="tun") inbound["strict_route"]=false;
+   }
    var route=(Dictionary<string,object>)config["route"];
    var rules=new List<object>();
    rules.Add(Configuration.Obj("process_path",new[]{XrayBridge.CorePath},"action","route","outbound","direct"));

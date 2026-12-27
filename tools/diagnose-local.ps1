@@ -1,10 +1,10 @@
-﻿# Run with Windows PowerShell 5.1. Reads protected settings locally; prints no URL,
+# Run with Windows PowerShell 5.1. Reads protected settings locally; prints no URL,
 # server address, UUID, key, password, or unfiltered server name.
 # Default: no HTTP. -Fetch reads only HTTP response metadata and sends no HWID.
-param([switch]$Fetch,[switch]$InspectContent,[string]$ClientDirectory='dist-v0.5')
+param([switch]$Fetch,[switch]$InspectContent,[string]$ClientDirectory='dist-v0.75')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-[void][Reflection.Assembly]::LoadFrom((Join-Path (Join-Path $root $ClientDirectory) 'LunaVPN.exe'))
+[void][Reflection.Assembly]::LoadFrom((Join-Path (Join-Path $root $ClientDirectory) 'doomraVPN.exe'))
 try {
     $path=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'LunaVPN/settings.dat'
     $settings=[Luna.Storage]::Load($path)

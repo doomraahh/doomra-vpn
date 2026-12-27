@@ -44,6 +44,13 @@ namespace Luna {
    int number;
    return int.TryParse(value,out number)?(object)number:value;
   }
+  internal static string WithHttpProbe(string json,int port,string username,string password) {
+   if(port<1 || port>65535 || string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password)) throw new SafeException("Неверные параметры подготовки Xray.");
+   var config=Json.Read<Dictionary<string,object>>(json);
+   var inbounds=((System.Collections.IEnumerable)config["inbounds"]).Cast<object>().ToList();
+   inbounds.Add(O("listen","127.0.0.1","port",port,"protocol","http","settings",O("accounts",new object[]{O("user",username,"pass",password)})));
+   config["inbounds"]=inbounds.ToArray();return Json.Write(config);
+  }
   internal static string Build(Server s,int port,string username,string password) {
    Subscriptions.Validate(s); Subscriptions.CheckProviderNotice(s.Name);
    if(!new[]{"vless","vmess","trojan","ss"}.Contains(s.Protocol)) throw new SafeException("Этот протокол обслуживается sing-box и не поддерживается мостом Xray.");

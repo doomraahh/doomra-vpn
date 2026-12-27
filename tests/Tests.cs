@@ -12,6 +12,15 @@ namespace Luna {
    }
   }
   static void DashboardFeatures() {
+   XrayPreparationTests.Run(Test,Assert);
+   BatchCheckTests.Run(Test,Assert);
+   ConnectionReliabilityTests.Run(Test,Assert);
+   CoreCheckReliabilityTests.Run(Test,Assert);
+   SettingsWriterTests.Run(Test,Assert);
+   Release71Tests.Run(Test,Assert);
+   ServerBrowserTests.Run(Test,Assert);
+   ThemeTests.Run(Test,Assert);
+   DiagnosticsTests.Run(Test,Assert);
    Test("REALITY rejection produces a secret-free connection category",delegate {
     var failure=new CoreFailure(); failure.Observe("[Error] REALITY: received real certificate (potential MITM or redirection), secret.invalid");
     Assert(CoreFailure.Category(failure.Status(1))=="ERROR_REALITY" && !failure.Status(1).Contains("secret"));
@@ -63,8 +72,8 @@ namespace Luna {
    Test("Title bar logo pixels stay stable during live resize", delegate {
     var list=new DashboardList();
     var action=new UiAction("Подключить");
-    foreach(float scale in new[]{1f,1.5f}) foreach(bool light in new[]{false,true}) {
-     var details=new DashboardDetails { Light=light };
+    foreach(float scale in new[]{1f,1.5f}) foreach(ThemeMode theme in Enum.GetValues(typeof(ThemeMode))) {
+     var details=new DashboardDetails { Theme=theme };
      using(var normal=new System.Drawing.Bitmap((int)(900*scale),(int)(640*scale)))
      using(var resized=new System.Drawing.Bitmap((int)(1040*scale),(int)(720*scale))) {
       using(var g=System.Drawing.Graphics.FromImage(normal)) {
@@ -108,8 +117,8 @@ namespace Luna {
     var list=new DashboardList { Selected=0 }; var action=new UiAction("Подключить") { Enabled=true };
     var server=new Server { Name="Netherlands",Host="example.com",Protocol="vless",Transport="tcp" };
     list.Items.Add(server);
-    foreach(bool light in new[]{false,true}) foreach(float angle in new[]{0f,90f,137f,270f,360f}) {
-     var details=new DashboardDetails { Moving=true,Angle=angle,Light=light };
+    foreach(ThemeMode theme in Enum.GetValues(typeof(ThemeMode))) foreach(float angle in new[]{0f,90f,137f,270f,360f}) {
+     var details=new DashboardDetails { Moving=true,Angle=angle,Theme=theme };
      using(var expected=new System.Drawing.Bitmap(900,640)) using(var actual=new System.Drawing.Bitmap(900,640)) {
       using(var g=System.Drawing.Graphics.FromImage(expected)) Dashboard.Draw(g,layout,list,action,action,action,"CONNECTING",false,"","",-1,false,details);
       details.Angle=angle+30;
@@ -138,8 +147,8 @@ namespace Luna {
     var layout=new DashboardLayout(new System.Drawing.Size(900,640));
     var list=new DashboardList();
     var action=new UiAction("Подключить");
-    foreach(bool light in new[]{false,true}) {
-     var details=new DashboardDetails { Light=light };
+    foreach(ThemeMode theme in Enum.GetValues(typeof(ThemeMode))) {
+     var details=new DashboardDetails { Theme=theme };
      using(var actual=new System.Drawing.Bitmap(900,640)) using(var expected=new System.Drawing.Bitmap(900,640)) {
       using(var g=System.Drawing.Graphics.FromImage(actual)) Dashboard.Draw(g,layout,list,action,action,action,"CONNECTED",true,"","",-1,false,details);
       details.Elapsed="00:02:35"; details.Download="120 МБ"; details.Upload="8 МБ";
@@ -158,14 +167,14 @@ namespace Luna {
     var list=new DashboardList { Viewport=(int)layout.List.Height,Selected=5 };
     for(int i=0;i<30;i++) list.Items.Add(new Server { Name="Server "+i,Host="example.com",Protocol="vless",Transport="tcp" });
     var action=new UiAction("Подключить");
-    foreach(bool light in new[]{false,true}) {
-     var details=new DashboardDetails { Light=light };
+    foreach(ThemeMode theme in Enum.GetValues(typeof(ThemeMode))) {
+     var details=new DashboardDetails { Theme=theme };
      using(var expected=new System.Drawing.Bitmap(900,640)) using(var actual=new System.Drawing.Bitmap(900,640)) {
       list.ScrollTo(0);
       using(var g=System.Drawing.Graphics.FromImage(actual)) Dashboard.Draw(g,layout,list,action,action,action,"STOPPED",false,"","",-1,false,details);
       list.ScrollTo(327);
       using(var g=System.Drawing.Graphics.FromImage(expected)) Dashboard.Draw(g,layout,list,action,action,action,"STOPPED",false,"","",-1,false,details);
-      using(var g=System.Drawing.Graphics.FromImage(actual)) Dashboard.DrawServerViewport(g,layout,list,light);
+      using(var g=System.Drawing.Graphics.FromImage(actual)) Dashboard.DrawServerViewport(g,layout,list,details.Theme);
       for(int y=0;y<640;y+=3) for(int x=0;x<900;x+=3) Assert(expected.GetPixel(x,y)==actual.GetPixel(x,y));
      }
     }
@@ -313,14 +322,14 @@ namespace Luna {
      Assert(details.Elapsed=="01:02:03" && !details.Dropdown);
     } } finally { System.Threading.SynchronizationContext.SetSynchronizationContext(previous); }
    });
-   Test("Settings light theme toggle updates palette and stored preference", delegate {
+   Test("Settings light theme choice updates palette and stored preference", delegate {
     var previous=System.Threading.SynchronizationContext.Current;
     try {
      var settings=new Settings();
      using(var form=new MainForm(settings)) {
       var handle=form.Handle; var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
       form.GetType().GetMethod("OpenMenu",flags).Invoke(form,new object[]{"settings"});
-      form.GetType().GetMethod("RunAction",flags).Invoke(form,new object[]{"theme"});
+      form.GetType().GetMethod("RunAction",flags).Invoke(form,new object[]{"theme-light"});
       Assert(settings.LightTheme && Palette.Light && Palette.Background.R>=210 && Palette.Background.R<=230 && Palette.Text.R<50);
       var child=Enumerable.Range(0,form.AccessibilityObject.GetChildCount()).Select(i=>form.AccessibilityObject.GetChild(i)).First(n=>n.Name=="Светлая тема");
       Assert((child.State&System.Windows.Forms.AccessibleStates.Checked)!=0);
@@ -464,7 +473,7 @@ namespace Luna {
      Assert(form.Controls.Count==2);
      object[] keys={new System.Windows.Forms.Message(),System.Windows.Forms.Keys.Escape};
      form.GetType().GetMethod("ProcessCmdKey",flags).Invoke(form,keys);
-     Assert(form.Controls.Count==0 && form.AccessibilityObject.GetChildCount()==11);
+     Assert(form.Controls.Count==0 && form.AccessibilityObject.GetChildCount()==14);
     } } finally { System.Threading.SynchronizationContext.SetSynchronizationContext(previousContext); }
    });
    Test("Dashboard probe queue continues after a broken configuration", delegate {
@@ -482,22 +491,57 @@ namespace Luna {
    });
   }
   static void Assert(bool value) { if(!value) throw new Exception("Assertion failed"); }
+  static void AssertCoreExit(System.Diagnostics.Process harness,string path) {
+   if(!harness.WaitForExit(20000)) throw new Exception("Core test harness timed out");
+   if(harness.ExitCode!=0) throw new Exception("Core test harness exit "+harness.ExitCode);
+   string result=System.IO.File.ReadAllText(path);
+   if(result!="0") throw new Exception("Core startup/shutdown result "+result);
+  }
   static void Reject(string uri) { var r=Subscriptions.Parse(uri); Assert(r.Servers.Count==0 && r.Errors.Count>0); Assert(!r.Errors[0].Contains("secret")); }
   [STAThread] public static int Main(string[] args) {
    if(args.Length>0 && args[0]=="--sleep") { System.Threading.Thread.Sleep(60000); return 0; }
    if(args.Length==2 && args[0]=="--job-child") { Native.EnrolJob(); var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,"--sleep") { UseShellExecute=false,CreateNoWindow=true }); System.IO.File.WriteAllText(args[1],p.Id.ToString()); System.Threading.Thread.Sleep(60000); return 0; }
+   if(args.Length==1 && args[0]=="--fast-core-stop") {
+    Native.EnrolJob();
+    Native.AllocConsole(); Native.ShowWindow(Native.GetConsoleWindow(),0);
+    Native.ConsoleHandler handler=delegate(uint code) { return true; };
+    Native.SetConsoleCtrlHandler(handler,true);
+    var child=new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,"--sleep") { UseShellExecute=false,CreateNoWindow=true };
+    using(var process=System.Diagnostics.Process.Start(child)) {
+     bool stopped=Worker.StopCore(process,true) && process.HasExited;
+     GC.KeepAlive(handler);
+     return stopped?0:1;
+    }
+   }
    if(args.Length==2 && (args[0]=="--core-stop" || args[0]=="--dns-startup")) {
     Native.EnrolJob(); Native.AllocConsole(); Native.ShowWindow(Native.GetConsoleWindow(),0); Native.ConsoleHandler h=delegate(uint code) { return true; }; Native.SetConsoleCtrlHandler(h,true);
     var info=Configuration.StartInfo(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"sing-box.exe"),"run"); info.CreateNoWindow=false;
-    string inputConfig="{\"log\":{\"disabled\":true},\"outbounds\":[{\"type\":\"direct\"}]}";
+    string inputConfig="{\"log\":{\"level\":\"info\"},\"outbounds\":[{\"type\":\"direct\"}]}";
     if(args[0]=="--dns-startup") {
      var config=Json.Read<System.Collections.Generic.Dictionary<string,object>>(Configuration.Build(Subscriptions.Parse("trojan://synthetic@127.0.0.1:443").Servers[0]));
      config["inbounds"]=new object[0];
+     config["log"]=new {level="info"};
      var dns=(System.Collections.Generic.Dictionary<string,object>)config["dns"];
      foreach(System.Collections.Generic.Dictionary<string,object> resolver in (System.Collections.ArrayList)dns["servers"]) resolver["server"]="127.0.0.1";
      inputConfig=Json.Write(config);
     }
-    using(var core=new System.Diagnostics.Process { StartInfo=info }) { core.Start(); core.BeginOutputReadLine(); core.BeginErrorReadLine(); using(var input=new System.IO.StreamWriter(core.StandardInput.BaseStream,new UTF8Encoding(false))) input.Write(inputConfig); System.Threading.Thread.Sleep(500); bool alive=!core.HasExited; Worker.StopCore(core); System.IO.File.WriteAllText(args[1],alive?core.ExitCode.ToString():"EARLY_EXIT"); GC.KeepAlive(h); }
+    using(var core=new System.Diagnostics.Process { StartInfo=info }) {
+     // A running process may still be loading. Start the liveness interval only
+     // once the pinned core confirms startup, without retaining its output.
+     var started=new System.Threading.Tasks.TaskCompletionSource<bool>();
+     System.Diagnostics.DataReceivedEventHandler observe=(sender,e)=> {
+      if(e.Data!=null && e.Data.Contains("sing-box started")) started.TrySetResult(true);
+     };
+     core.OutputDataReceived+=observe; core.ErrorDataReceived+=observe;
+     core.Start(); core.BeginOutputReadLine(); core.BeginErrorReadLine();
+     using(var input=new System.IO.StreamWriter(core.StandardInput.BaseStream,new UTF8Encoding(false))) input.Write(inputConfig);
+     bool ready=started.Task.Wait(6000);
+     bool alive=ready && !core.WaitForExit(500);
+     bool stopped=Worker.StopCore(core);
+     string result=!ready?"START_TIMEOUT":!alive?"EARLY_EXIT":!stopped?"STOP_TIMEOUT":core.ExitCode.ToString();
+     System.IO.File.WriteAllText(args[1],result);
+     GC.KeepAlive(h);
+    }
     return 0;
    }
    if(args.Length>0 && args[0]=="--dashboard-features") { DashboardFeatures(); return failed; }
@@ -584,7 +628,7 @@ namespace Luna {
    Test("Bootstrap DNS actually initializes without TUN or remote requests", delegate {
     string path=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")+".dns"); System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
     using(var harness=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,"--dns-startup \""+path+"\"") { UseShellExecute=false,CreateNoWindow=true })) {
-     try { Assert(harness.WaitForExit(15000)); Assert(harness.ExitCode==0); Assert(System.IO.File.ReadAllText(path)=="0"); }
+     try { AssertCoreExit(harness,path); }
      finally { if(!harness.HasExited) harness.Kill(); if(System.IO.File.Exists(path)) System.IO.File.Delete(path); }
     }
    });
@@ -684,8 +728,15 @@ namespace Luna {
    Test("Core stops gracefully with console signal (no inbounds or network)", delegate {
     string path=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")+".exit");
     using(var harness=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,"--core-stop \""+path+"\"") { UseShellExecute=false,CreateNoWindow=true })) {
-     try { Assert(harness.WaitForExit(15000)); Assert(harness.ExitCode==0); Assert(System.IO.File.ReadAllText(path)=="0"); }
+     try { AssertCoreExit(harness,path); }
      finally { if(!harness.HasExited) harness.Kill(); if(System.IO.File.Exists(path)) System.IO.File.Delete(path); }
+    }
+   });
+   Test("Fast retry confirms termination of a core that ignores the console signal", delegate {
+    var isolated=new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,"--fast-core-stop") { UseShellExecute=false,CreateNoWindow=true };
+    using(var harness=System.Diagnostics.Process.Start(isolated)) {
+     try { Assert(harness.WaitForExit(5000) && harness.ExitCode==0); }
+     finally { if(!harness.HasExited) harness.Kill(); }
     }
    });
    Console.WriteLine("Failures: "+failed); return failed==0?0:1;

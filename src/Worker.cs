@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -36,6 +36,7 @@ namespace Luna {
   public Task Start(Server server,bool autoReconnect) { return Start(server,autoReconnect,new NetworkPolicy()); }
   public async Task Start(Server server,bool autoReconnect,NetworkPolicy network) {
    network=(network??new NetworkPolicy()).Snapshot();
+   network.RequireSelection();
    Subscriptions.Validate(server);
    if(stopping) return;
    string name="LunaVPN-"+Guid.NewGuid().ToString("N");
@@ -87,7 +88,7 @@ namespace Luna {
    if(failure!=null) throw failure;
   }
   void ReadStatuses() {
-   try { while(true) { string status=Wire.Read(pipe); string category=CoreFailure.Category(status); Emit(category=="ERROR_WORKER"?"ERROR_WORKER":status); if(category=="STOPPED" || category.StartsWith("ERROR")) break; } }
+   try { while(true) { string status=Wire.Read(pipe); if(DiagnosticEvents.Message(status)!="") { Emit(status); continue; } string category=CoreFailure.Category(status); Emit(category=="ERROR_WORKER"?"ERROR_WORKER":status); if(category=="STOPPED" || category.StartsWith("ERROR")) break; } }
    catch { if(!stopping) Emit("ERROR_WORKER"); }
   }
   public void Stop() { stopping=true; try { if(pipe!=null) { if(pipe.IsConnected) Wire.Send(pipe,"STOP"); else pipe.Dispose(); } } catch {} }
@@ -108,37 +109,16 @@ namespace Luna {
    try { var adapter=NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n=>n.Name==Configuration.InterfaceName && n.OperationalStatus==OperationalStatus.Up && n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.ToString()=="172.30.87.1")); if(adapter==null) return 0; Guid id; ulong luid; if(!Guid.TryParse(adapter.Id,out id) || Native.ConvertInterfaceGuidToLuid(ref id,out luid)!=0) return 0; return luid; } catch {return 0;}
   }
   public static int RecoverNetwork() { if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return 1; try {KillSwitchSession.RecoverOwned();return 0;} catch {return 1;} }
-  static async Task<int?> ProbeEndpoint(HttpClient client,string url,CancellationToken token) {
-   var clock=Stopwatch.StartNew();
-   try { using(var response=await client.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false)) return (int)response.StatusCode==204?(int?)Math.Max(1,clock.ElapsedMilliseconds):null; }
-   catch(HttpRequestException) { return null; }
-   catch(OperationCanceledException) { return null; }
-  }
   internal static async Task<bool> Probe(HttpClient client,bool startup,CancellationToken token) {
    return (await ProbeLatency(client,startup,token).ConfigureAwait(false)).HasValue;
   }
-  internal static async Task<int?> ProbeLatency(HttpClient client,bool startup,CancellationToken token) {
-   using(var attempt=CancellationTokenSource.CreateLinkedTokenSource(token)) {
-    attempt.CancelAfter(startup?3000:6000);
-    var primary=ProbeEndpoint(client,"https://cp.cloudflare.com/generate_204",attempt.Token);
-    if(await Task.WhenAny(primary,Task.Delay(startup?250:750,attempt.Token)).ConfigureAwait(false)==primary) {
-     var latency=await primary.ConfigureAwait(false);
-     if(latency.HasValue) return latency;
-     if(attempt.IsCancellationRequested) return null;
-    }
-    var backup=ProbeEndpoint(client,"https://www.gstatic.com/generate_204",attempt.Token);
-    var first=await Task.WhenAny(primary,backup).ConfigureAwait(false);
-    var firstLatency=await first.ConfigureAwait(false);
-    if(firstLatency.HasValue) { attempt.Cancel(); return firstLatency; }
-    return await (first==primary?backup:primary).ConfigureAwait(false);
-   }
-  }
+  internal static Task<int?> ProbeLatency(HttpClient client,bool startup,CancellationToken token) {return ConnectionProbe.Run(client,startup,token);}
   public static int Run(string name,int uiPid) { return Run(name,uiPid,null); }
   internal static int Run(string name,int uiPid,string ownerSid) {
    if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"^LunaVPN-[a-f0-9]{32}$")) return 1;
    if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return 1;
    using(var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)) {
-    Process core=null; XrayBridge bridge=null; KillSwitchSession protection=null; int deliberateStop=0;
+    Process core=null; XrayBridge bridge=null; KillSwitchSession protection=null; VerifiedCore coreLock=null; int deliberateStop=0;
     try {
      pipe.Connect(15000);
      uint peer; if(!Native.GetNamedPipeServerProcessId(pipe.SafePipeHandle,out peer) || peer!=(uint)uiPid) return 1;
@@ -147,14 +127,15 @@ namespace Luna {
      var first=Task.Run(()=>Wire.Read(pipe)); if(!first.Wait(15000)) return 1;
      var request=Json.Read<ConnectRequest>(first.Result); request.Network=(request.Network??new NetworkPolicy()).Snapshot();
      string corePath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"sing-box.exe");
-     using(var coreLock=new FileStream(corePath,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+     coreLock=Configuration.OpenCore(corePath,CancellationToken.None);
+     {
       if(OwnTunPresent()) { Wire.Send(pipe,"ERROR_WORKER"); return 1; }
       // Enrol the helper before spawning the core. Its children inherit the job;
       // OS closes this handle on helper termination, killing orphan core processes.
       Native.EnrolJob();
       if(!Native.AllocConsole()) throw new SafeException("Не удалось создать консоль ядра.");
       Native.ShowWindow(Native.GetConsoleWindow(),0); Native.SetConsoleCtrlHandler(handler,true);
-      bool switching=false;
+      bool switching=false; int attemptNumber=0;
       while(true) using(var stop=new CancellationTokenSource()) {
        var command=Task.Run(()=> {
         try {
@@ -166,67 +147,125 @@ namespace Luna {
        });
        if(switching) Wire.Send(pipe,"SWITCHING");
        string config=null;
+       var diagnostics=new AttemptDiagnostics(++attemptNumber,frame=>Wire.Send(pipe,frame));
+       Action<string> trace=code=>diagnostics.Emit(code);
+       trace("CONFIG_CHECK");
        try {
         var paths=XrayBridge.Required(request.Server)?new[]{corePath,XrayBridge.CorePath}:new[]{corePath};
         config=NetworkPolicy.Apply(Configuration.Build(request.Server,paths.Length>1?XrayBridge.Socks(10808,"check","synthetic-check"):null),request.Network,System.Reflection.Assembly.GetExecutingAssembly().Location);
-        Configuration.Check(corePath,config);
+        if(CheckForAttempt(coreLock,config,stop.Token)) trace("CONFIG_READY"); else { trace("ATTEMPT_CANCELLED"); config=null; }
         if(!stop.IsCancellationRequested && request.Network.KillSwitch) {
          if(protection==null) protection=KillSwitchSession.ArmWithStore(request.Network,paths,()=>new WfpKillSwitchStore(ownerSid));
          else protection.PrepareSwitch(paths);
         }
        } catch(SafeException) {
+        trace("CONFIG_FAILED");
         if(protection==null) { Wire.Send(pipe,"ERROR_CONFIG"); return 1; }
         config=null;
-        if(!stop.IsCancellationRequested) { Wire.Send(pipe,"BLOCKED"); stop.Token.WaitHandle.WaitOne(); }
+        if(!stop.IsCancellationRequested) { Wire.Send(pipe,"BLOCKED"); WaitProtected(protection,stop.Token); }
        }
-       int retries=0; string failure="ERROR_CORE";
+       bool hysteria=request.Server.Protocol=="hysteria2" && !XrayBridge.Required(request.Server);
+       var recovery=new ConnectionRecovery(hysteria); bool retrying=false;
        while(config!=null && !stop.IsCancellationRequested) {
+        var attemptTrace=diagnostics;
+        string failure="ERROR_CORE";
+        recovery.BeginAttempt();
         if(XrayBridge.Required(request.Server)) {
-         try { bridge=new XrayBridge(request.Server,stop.Token); }
+         try {
+          trace("XRAY_START");bridge=new XrayBridge(request.Server,stop.Token,code=>attemptTrace.Emit(code,"Xray"),XrayBridge.NeedsPreparation(request.Server));trace("XRAY_READY");
+          if(bridge.HttpProbePort!=0) {
+           trace("BOOTSTRAP_START");bool prepared=bridge.Prepare(stop.Token).GetAwaiter().GetResult();
+           if(stop.IsCancellationRequested) {trace("ATTEMPT_CANCELLED");bridge.Dispose();bridge=null;break;}
+           trace(prepared?"BOOTSTRAP_OK":"BOOTSTRAP_FAILED");
+          }
+         }
          catch(OperationCanceledException) { if(stop.IsCancellationRequested) break; throw; }
          catch(SafeException) {
+          trace("XRAY_FAILED");
           if(protection==null) { Wire.Send(pipe,"ERROR_CONFIG"); return 1; }
-          if(!stop.IsCancellationRequested) { Wire.Send(pipe,"BLOCKED"); stop.Token.WaitHandle.WaitOne(); }
+          if(!stop.IsCancellationRequested) { Wire.Send(pipe,"BLOCKED"); WaitProtected(protection,stop.Token); }
           break;
          }
          config=NetworkPolicy.Apply(Configuration.Build(request.Server,bridge.Outbound),request.Network,System.Reflection.Assembly.GetExecutingAssembly().Location);
-         Configuration.Check(corePath,config);
+         trace("FINAL_CONFIG_CHECK");
+         if(!CheckForAttempt(coreLock,config,stop.Token)) { trace("ATTEMPT_CANCELLED"); bridge.Dispose(); bridge=null; break; }
+         trace("FINAL_CONFIG_READY");
         }
+        if(protection!=null) protection.VerifyIntegrity();
         core=new Process { StartInfo=Configuration.StartInfo(corePath,"run") }; core.StartInfo.CreateNoWindow=false;
         var coreFailure=new CoreFailure();
-        core.OutputDataReceived+=(sender,e)=>coreFailure.Observe(e.Data); core.ErrorDataReceived+=(sender,e)=>coreFailure.Observe(e.Data);
-        core.Start(); core.BeginOutputReadLine(); core.BeginErrorReadLine();
-        using(var input=new StreamWriter(core.StandardInput.BaseStream,new UTF8Encoding(false))) input.Write(config);
-        Wire.Send(pipe,retries==0?"CONNECTING":"RETRYING");
-        bool healthy=false,checking=false; int failures=0; var readyClock=Stopwatch.StartNew(); long next=0;
-        ulong lastLuid=0;
+        Action<string> observe=line=> {
+         coreFailure.Observe(line);
+         string code=DiagnosticEvents.FromCore(line);
+         if(code!="") attemptTrace.Emit(code,"sing-box");
+         if(hysteria) {
+          string quic=DiagnosticEvents.FromHysteriaCore(line);
+          if(quic!="") attemptTrace.Emit(quic,"sing-box");
+         }
+        };
+        core.OutputDataReceived+=(sender,e)=>observe(e.Data); core.ErrorDataReceived+=(sender,e)=>observe(e.Data);
+        trace("TUN_START"); core.Start(); core.BeginOutputReadLine(); core.BeginErrorReadLine();
+        try { CoreProcess.WriteInput(core,config,stop.Token,10000,"Ядро TUN не приняло конфигурацию за 10 с.").GetAwaiter().GetResult(); }
+        catch(OperationCanceledException) {
+         if(!stop.IsCancellationRequested) throw;
+         trace("ATTEMPT_CANCELLED"); StopAttempt(ref core,ref bridge,protection); break;
+        }
+        Wire.Send(pipe,retrying?"RETRYING":"CONNECTING");
+        bool checking=false, fastStartupExpired=false; var readyClock=Stopwatch.StartNew(); long next=0,nextAudit=5000;
         using(var probeHandler=new HttpClientHandler { UseProxy=false,AllowAutoRedirect=false,UseCookies=false })
         using(var client=new HttpClient(probeHandler))
         while(!stop.IsCancellationRequested && !core.HasExited && (bridge==null || bridge.Alive)) {
          ulong luid=protection==null?0:OwnTunLuid();
-         if(protection!=null && (luid!=0 || lastLuid!=0)) protection.SetTunnelLuid(luid);
-         lastLuid=luid;
-         if(readyClock.ElapsedMilliseconds>=next) {
-          bool tunReady=protection==null?OwnTunPresent():luid!=0;
-          if(tunReady && !checking && retries==0) { checking=true; Wire.Send(pipe,"VERIFYING"); }
-          bool ok=tunReady && Probe(client,!healthy,stop.Token).GetAwaiter().GetResult();
-          if(stop.IsCancellationRequested) break;
-          if(ok && !core.HasExited) { if(!healthy) Wire.Send(pipe,"CONNECTED"); healthy=true; failures=0; }
-          else {
-           if(healthy) { healthy=false; Wire.Send(pipe,"RETRYING"); }
-           failures++; if(readyClock.ElapsedMilliseconds>40000 && failures>=3) { failure="ERROR_NETWORK"; break; }
-          }
-          next=readyClock.ElapsedMilliseconds+(healthy?10000:(tunReady?500:0));
+         if(protection!=null) {
+          protection.SetTunnelLuid(luid);
+          if(readyClock.ElapsedMilliseconds>=nextAudit) { protection.VerifyIntegrity(); nextAudit=readyClock.ElapsedMilliseconds+5000; }
          }
+         if(readyClock.ElapsedMilliseconds>=Math.Min(next,recovery.StartupDeadline)) {
+          bool tunReady=protection==null?OwnTunPresent():luid!=0;
+          if(tunReady && !checking) {
+           checking=true; recovery.TunnelReady(readyClock.ElapsedMilliseconds);
+           trace("TUN_READY"); Wire.Send(pipe,"VERIFYING");
+           if(hysteria) trace("QUIC_START");
+          }
+          bool wasConnected=recovery.Connected;
+          long deadline=recovery.StartupDeadline;
+          int budget=(int)Math.Max(0,Math.Min(int.MaxValue,deadline-readyClock.ElapsedMilliseconds));
+          bool probing=tunReady && budget>0;
+          if(probing) trace("PROBE_START");
+          bool ok=probing && ConnectionProbe.Run(client,!wasConnected,stop.Token,budget).GetAwaiter().GetResult().HasValue && !core.HasExited;
+          if(stop.IsCancellationRequested) break;
+          recovery.Sample(tunReady,ok,readyClock.ElapsedMilliseconds);
+          if(probing) trace(ok?"PROBE_OK":"PROBE_FAILED");
+          if(hysteria && ok && !wasConnected) trace("QUIC_CONFIRMED");
+          if(recovery.Connected && !wasConnected) Wire.Send(pipe,"CONNECTED");
+          else if(!recovery.Connected && wasConnected) Wire.Send(pipe,"RETRYING");
+          if(recovery.ShouldRestart) {
+           fastStartupExpired=recovery.StartupDeadline<=readyClock.ElapsedMilliseconds;
+           if(fastStartupExpired) trace("QUIC_UNCONFIRMED");
+           failure="ERROR_NETWORK"; break;
+          }
+          next=readyClock.ElapsedMilliseconds+(recovery.Connected?10000:(tunReady?1000:500));
+         }
+         if(!ConnectionRecovery.IsTransient(coreFailure.Status(0)) || bridge!=null && !ConnectionRecovery.IsTransient(bridge.FailureStatus)) break;
          stop.Token.WaitHandle.WaitOne(150);
         }
-        if(core.HasExited) { core.WaitForExit(); failure=coreFailure.Status(core.ExitCode); }
-        if(bridge!=null && bridge.RealityRejected) failure="ERROR_REALITY";
-        if(protection!=null) protection.SetTunnelLuid(0);
-        StopCore(core); if(!core.HasExited) throw new SafeException("Ядро ещё работает; защитные правила сохранены."); core.Dispose(); core=null; if(bridge!=null) {bridge.Dispose();bridge=null;}
+        bool exited=core.HasExited;
+        if(exited) core.WaitForExit();
+        if(bridge!=null && !bridge.Alive) trace("XRAY_STOPPED");
+        failure=ResolveFailure(failure,coreFailure.Status(exited?core.ExitCode:0),exited,bridge==null?null:bridge.FailureStatus,bridge!=null && !bridge.Alive);
+        bool fastRetry=fastStartupExpired && request.AutoReconnect && !stop.IsCancellationRequested && ConnectionRecovery.IsTransient(failure);
+        trace("CORE_STOP"); StopAttempt(ref core,ref bridge,protection,fastRetry);
         if(stop.IsCancellationRequested) break;
-        if(!request.AutoReconnect || retries>=3) { if(request.Network.KillSwitch) { Wire.Send(pipe,"BLOCKED"); stop.Token.WaitHandle.WaitOne(); } else Wire.Send(pipe,failure); break; }
-        retries++; Wire.Send(pipe,"RETRYING"); stop.Token.WaitHandle.WaitOne(2000*(1<<retries));
+        int delay;
+        if(!request.AutoReconnect || !recovery.TryRetry(failure,out delay)) {
+         trace("RETRY_DENIED"); Wire.Send(pipe,DiagnosticFailure(failure,attemptNumber));
+         if(request.Network.KillSwitch) { Wire.Send(pipe,"BLOCKED"); WaitProtected(protection,stop.Token); } else Wire.Send(pipe,failure); break;
+        }
+        string retryCategory=CoreFailure.Category(failure);
+        trace(retryCategory=="ERROR_NETWORK"?"RETRY_NETWORK":retryCategory=="ERROR_DNS"?"RETRY_DNS":"RETRY_CORE");
+        Wire.Send(pipe,"RETRYING");
+        if(!WaitForRetry(delay,stop.Token,protection)) break;
+        retrying=true; diagnostics=new AttemptDiagnostics(++attemptNumber,frame=>Wire.Send(pipe,frame));
        }
        if(!stop.IsCancellationRequested) break;
        var replacement=command.GetAwaiter().GetResult();
@@ -239,7 +278,24 @@ namespace Luna {
      }
      return 0;
     } catch { try { Wire.Send(pipe,"ERROR_WORKER"); } catch {} return 1; }
-    finally { if(core!=null) { StopCore(core); core.Dispose(); } if(bridge!=null) bridge.Dispose(); if(protection!=null) { try { if(Interlocked.CompareExchange(ref deliberateStop,0,0)==1) protection.Release(); } catch { try {Wire.Send(pipe,"ERROR_WORKER");} catch {} } finally { protection.Dispose(); } } }
+    finally {
+     bool coresStopped=true;
+     if(core!=null) {
+      coresStopped=StopCore(core);
+      if(!coresStopped && coreLock!=null) coreLock.KeepLockedUntilExit(core);
+      core.Dispose();
+     }
+     if(bridge!=null) { try { bridge.Dispose(); } catch { coresStopped=false; } }
+     if(protection!=null) {
+      try {
+       if(Interlocked.CompareExchange(ref deliberateStop,0,0)==1) {
+        if(coresStopped) protection.Release(); else try { Wire.Send(pipe,"ERROR_STOP"); } catch {}
+       }
+      } catch { try {Wire.Send(pipe,"ERROR_WORKER");} catch {} }
+      finally { protection.Dispose(); }
+     }
+     if(coreLock!=null) coreLock.Dispose();
+    }
    }
   }
   internal static Server ReadSwitchServer(string command) {
@@ -248,8 +304,49 @@ namespace Luna {
    Subscriptions.Validate(server);
    return server;
   }
-  internal static void StopCore(Process process) {
-   try { if(!process.HasExited) { Native.GenerateConsoleCtrlEvent(1,0); if(!process.WaitForExit(8000)) { process.Kill(); process.WaitForExit(3000); } } } catch {}
+  internal static bool WaitForRetry(int milliseconds,CancellationToken token,KillSwitchSession protection=null) {
+   var clock=Stopwatch.StartNew();
+   while(clock.ElapsedMilliseconds<milliseconds) {
+    int remaining=(int)Math.Min(5000,milliseconds-clock.ElapsedMilliseconds);
+    if(token.WaitHandle.WaitOne(Math.Max(0,remaining))) return false;
+    if(protection!=null) protection.VerifyIntegrity();
+   }
+   return !token.IsCancellationRequested;
+  }
+  internal static bool CheckForAttempt(VerifiedCore core,string config,CancellationToken token) {
+   try { Configuration.Check(core,config,token); return true; }
+   catch(OperationCanceledException) { if(!token.IsCancellationRequested) throw; return false; }
+  }
+  internal static string ResolveFailure(string pending,string coreStatus,bool coreExited,string bridgeStatus,bool bridgeExited) {
+   if(coreExited || !ConnectionRecovery.IsTransient(coreStatus)) pending=coreStatus;
+   if(bridgeStatus!=null && (!ConnectionRecovery.IsTransient(bridgeStatus) || bridgeExited && ConnectionRecovery.IsTransient(pending))) pending=bridgeStatus;
+   return pending;
+  }
+  static void StopAttempt(ref Process core,ref XrayBridge bridge,KillSwitchSession protection,bool fastRetry=false) {
+   if(protection!=null) protection.SetTunnelLuid(0);
+   if(core!=null) {
+    if(!StopCore(core,fastRetry)) throw new SafeException("Ядро ещё работает; защитные правила сохранены.");
+    core.Dispose(); core=null;
+   }
+   if(bridge!=null) { bridge.Dispose(); bridge=null; }
+  }
+  static void WaitProtected(KillSwitchSession protection,CancellationToken token) {
+   while(!token.WaitHandle.WaitOne(5000)) if(protection!=null) protection.VerifyIntegrity();
+  }
+  static string DiagnosticFailure(string failure,int attempt) {
+   string category=CoreFailure.Category(failure);
+   string code=category=="ERROR_REALITY"?"REALITY":category=="ERROR_AUTH"?"AUTH":category=="ERROR_TLS"?"TLS":category=="ERROR_CONFIG"?"CONFIG_FAILED":category=="ERROR_PERMISSION"?"PERMISSION":category=="ERROR_TUN"?"TUN_ERROR":category=="ERROR_DNS"?"DNS":"RETRY_DENIED";
+   return "DIAG2 "+attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)+" shell 0 "+code;
+  }
+  internal static bool StopCore(Process process,bool fastRetry=false) {
+   try {
+    if(process.HasExited) return true;
+    Native.GenerateConsoleCtrlEvent(1,0);
+    if(process.WaitForExit(fastRetry?750:8000)) return true;
+    try { process.Kill(); }
+    catch(InvalidOperationException) { if(!process.HasExited) throw; }
+    return process.WaitForExit(3000);
+   } catch { return false; }
   }
  }
  internal static class Native {

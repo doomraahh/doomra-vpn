@@ -3,6 +3,20 @@ using System.Collections.Generic;
 namespace Luna {
  internal static class NetworkPolicyTests {
   internal static void Run(Action<string,Action> test,Action<bool> assert) {
+   test("Application include keeps shared Windows DNS independent of VPN and strict routing",delegate {
+    var server=Subscriptions.Parse("trojan://test@example.net:443").Servers[0];
+    foreach(bool kill in new[]{false,true}) foreach(string mode in new[]{"include","exclude","all"}) {
+     var policy=new NetworkPolicy {Mode=mode,KillSwitch=kill,Applications=new List<string>{@"C:\Apps\Browser.exe"}};
+     string json=NetworkPolicy.Apply(Configuration.Build(server),policy,null);
+     var config=Json.Read<Dictionary<string,object>>(json);
+     var dns=(Dictionary<string,object>)config["dns"];
+     var tun=(Dictionary<string,object>)((System.Collections.ArrayList)config["inbounds"])[0];
+     assert((string)dns["final"]==(mode=="include"?"bootstrap":"remote"));
+     assert((bool)tun["strict_route"]==(mode!="include"));
+     assert(json.Contains("hijack-dns") && json.Contains("process_path"));
+     Configuration.Check(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"sing-box.exe"),json);
+    }
+   });
    foreach(string productName in new[]{"Discord","DiscordPTB","DiscordCanary"}) {
     string product=productName;
     test(product+" launcher and old versions route installed app executables with matching kill switch",delegate {

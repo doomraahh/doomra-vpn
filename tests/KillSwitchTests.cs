@@ -6,6 +6,124 @@ namespace Luna {
  internal static class KillSwitchTests {
   const string Core=@"C:\doomra\sing-box.exe", App=@"C:\apps\protected.exe", Other=@"C:\apps\other.exe";
   internal static void Run(Action<string,Action> test,Action<bool> assert) {
+   test("Kill switch healthy integrity audits preserve actual filter IDs without write transactions",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     session.SetTunnelLuid(99);var ids=api.Filters.Select(f=>f.Id).ToArray();int writes=api.Writes;
+     for(int i=0;i<20;i++) Audit(session);
+     assert(api.Reads==20 && api.Writes==writes && api.Filters.Select(f=>f.Id).SequenceEqual(ids));
+    }
+   });
+   test("Kill switch audit repairs a missing actual filter with the committed tunnel policy",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     session.SetTunnelLuid(99);int count=api.Filters.Count;api.Filters.RemoveAt(0);int writes=api.Writes;
+     Audit(session);
+     assert(api.Writes==writes+1 && api.Filters.Count==count && api.CurrentRules.Count(r=>r.Interface==99)==4);
+     int repairedWrites=api.Writes;Audit(session);assert(api.Writes==repairedWrites);
+    }
+   });
+   test("Kill switch audit detects replaced IDs even when actual filter count is unchanged",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     api.Filters[0].Id=99999;int writes=api.Writes;Audit(session);
+     assert(api.Writes==writes+1 && !api.Filters.Any(f=>f.Id==99999));
+    }
+   });
+   test("Kill switch audit repairs disabled filters without releasing protection",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     api.Filters[0].Disabled=true;int writes=api.Writes;Audit(session);
+     assert(api.Writes==writes+1 && api.Filters.All(f=>!f.Disabled) && !api.RemovedObjects);
+    }
+   });
+   test("Kill switch audit refuses partial foreign ownership and complete filter disappearance",delegate {
+    foreach(bool foreign in new[]{false,true}) {
+     var api=new FakeWfp();
+     using(var session=ArmNative(api)) {
+      if(foreign) api.Filters.Add(new WfpKillSwitchStore.OwnedFilter { Id=99999,Session=Guid.NewGuid() });else api.Filters.Clear();
+      int writes=api.Writes;assert(Fails(delegate { Audit(session); }));
+      assert(api.Writes==writes && (foreign?api.Filters.Any(f=>f.Id==99999):api.Filters.Count==0));
+     }
+    }
+   });
+   test("Kill switch repair rechecks ownership inside its write transaction",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     api.Filters.RemoveAt(0);var prior=api.Filters.Select(f=>f.Id).ToArray();
+     api.BeforeWrite=delegate { api.Filters.Add(new WfpKillSwitchStore.OwnedFilter { Id=99999,Session=Guid.NewGuid() }); };
+     assert(Fails(delegate { Audit(session); }));
+     assert(api.Filters.Count==prior.Length+1 && prior.All(id=>api.Filters.Any(f=>f.Id==id)) && api.Filters.Any(f=>f.Id==99999));
+    }
+   });
+   test("Kill switch audit propagates WFP read failures without attempting a write",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     api.ReadFailure=true;int writes=api.Writes;assert(Fails(delegate { Audit(session); }));
+     assert(api.Writes==writes && api.Aborts==1);
+    }
+   });
+   test("Kill switch failed repair rolls back and retries from the last committed filter IDs",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     session.SetTunnelLuid(99);api.Filters.RemoveAt(0);var prior=api.Filters.Select(f=>f.Id).ToArray();api.FailCommit=true;
+     assert(Fails(delegate { Audit(session); }));assert(api.Filters.Select(f=>f.Id).SequenceEqual(prior));
+     api.FailCommit=false;Audit(session);assert(api.Filters.Count==prior.Length+1 && api.CurrentRules.Count(r=>r.Interface==99)==4);
+     int writes=api.Writes;Audit(session);assert(api.Writes==writes);
+    }
+   });
+   test("Kill switch changed tunnel refuses foreign filters without deleting any owner",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     api.Filters.Add(new WfpKillSwitchStore.OwnedFilter { Id=99999,Session=Guid.NewGuid() });var ids=api.Filters.Select(f=>f.Id).ToArray();
+     assert(Fails(delegate { session.SetTunnelLuid(99); }));assert(api.Filters.Select(f=>f.Id).SequenceEqual(ids));
+    }
+   });
+   test("Kill switch replaces only on a changed tunnel across 400 identical worker observations",delegate {
+    var store=new FakeStore();
+    using(var session=KillSwitchSession.ArmWithStore(new NetworkPolicy { KillSwitch=true },new[]{Core},()=>store)) {
+     session.SetTunnelLuid(99);
+     int before=store.Replacements;
+     for(int i=0;i<400;i++) session.SetTunnelLuid(99);
+     Console.WriteLine("Kill switch identical observations: "+(store.Replacements-before)+" replacements / 400");
+     assert(store.Replacements==before);
+     session.SetTunnelLuid(0);session.SetTunnelLuid(0);
+     assert(store.Replacements==before+1 && !store.Rules.Any(r=>r.Interface!=0));
+    }
+   });
+   test("Kill switch switch preparation invalidates the tunnel once and compares normalized core sets",delegate {
+    const string xray=@"C:\doomra\xray.exe";
+    var store=new FakeStore();
+    using(var session=KillSwitchSession.ArmWithStore(new NetworkPolicy { KillSwitch=true },new[]{Core,xray},()=>store)) {
+     session.SetTunnelLuid(99);int before=store.Replacements;
+     session.PrepareSwitch(new[]{xray.ToUpperInvariant(),Core,Core});
+     assert(store.Replacements==before+1 && !store.Rules.Any(r=>r.Interface!=0));
+     session.PrepareSwitch(new[]{Core,xray});session.SetTunnelLuid(0);
+     assert(store.Replacements==before+1);
+     session.PrepareSwitch(new[]{Core});
+     assert(store.Replacements==before+2 && !store.Rules.Any(r=>string.Equals(r.Application,xray,StringComparison.OrdinalIgnoreCase)));
+    }
+   });
+   test("Kill switch retries a failed changed tunnel without caching uncommitted state",delegate {
+    var store=new FakeStore();
+    using(var session=KillSwitchSession.ArmWithStore(new NetworkPolicy { KillSwitch=true },new[]{Core},()=>store)) {
+     store.Fail=true;bool failed=false;try { session.SetTunnelLuid(99); } catch(InvalidOperationException) { failed=true; }
+     store.Fail=false;session.SetTunnelLuid(99);session.SetTunnelLuid(99);
+     assert(failed && store.Replacements==2 && store.Rules.Count(r=>r.Interface==99)==4);
+    }
+   });
+   test("Application include leaves shared DNS and unrelated applications online during VPN failure",delegate {
+    string host=System.IO.Path.Combine(Environment.SystemDirectory,"svchost.exe");
+    foreach(ulong tunnel in new ulong[]{0,99}) {
+     var rules=KillSwitchPlan.Build(new NetworkPolicy {Mode="include",Applications=new List<string>{App}},new[]{Core},tunnel);
+     foreach(ushort port in new ushort[]{53,853,443}) foreach(byte protocol in new byte[]{6,17}) for(int layer=0;layer<4;layer++) {
+      assert(Allowed(rules,layer,host,42,false,port,protocol));
+      assert(Allowed(rules,layer,Other,42,false,port,protocol));
+      assert(!Allowed(rules,layer,App,42,false,port,protocol));
+      if(tunnel!=0) assert(Allowed(rules,layer,App,tunnel,false,port,protocol));
+     }
+    }
+   });
    test("Kill switch blocks protected IPv4/IPv6 outbound and inbound before tunnel exists",delegate {
     foreach(string mode in new[]{"all","include","exclude"}) {
      var policy=new NetworkPolicy { Mode=mode,KillSwitch=true,Applications=new List<string>{mode=="exclude"?Other:App} };
@@ -74,9 +192,37 @@ namespace Luna {
    var match=rules.Where(r=>r.Layer==layer && (r.Application==null || string.Equals(r.Application,app,StringComparison.OrdinalIgnoreCase)) && (r.Interface==0 || r.Interface==luid) && (!r.Loopback || loopback) && (r.Port==0 || r.Port==port) && (r.Protocol==0 || r.Protocol==protocol)).OrderByDescending(r=>r.Weight).FirstOrDefault();
    return match==null || match.Permit;
   }
+  static KillSwitchSession ArmNative(FakeWfp api) { return KillSwitchSession.ArmWithStore(new NetworkPolicy { KillSwitch=true },new[]{Core},()=>new WfpKillSwitchStore(api)); }
+  static void Audit(KillSwitchSession session) { session.VerifyIntegrity(); }
+  static bool Fails(Action action) { try { action();return false; } catch(InvalidOperationException) { return true; } }
+  // Only the native WFP boundary is simulated. Session decisions, transaction
+  // orchestration, ownership validation and integrity comparison are production code.
+  sealed class FakeWfp : WfpKillSwitchStore.IBackend {
+   internal List<WfpKillSwitchStore.OwnedFilter> Filters=new List<WfpKillSwitchStore.OwnedFilter>();
+   internal Dictionary<ulong,KillSwitchRule> Rules=new Dictionary<ulong,KillSwitchRule>();
+   internal IEnumerable<KillSwitchRule> CurrentRules { get { return Filters.Where(f=>Rules.ContainsKey(f.Id)).Select(f=>Rules[f.Id]); } }
+   internal int Reads,Writes,Aborts;internal bool ReadFailure,FailCommit,RemovedObjects;internal Action BeforeWrite;
+   List<WfpKillSwitchStore.OwnedFilter> previous;Dictionary<ulong,KillSwitchRule> previousRules;
+   ulong nextId;bool readOnly;
+   public void Begin(bool read) {
+    readOnly=read;if(read) Reads++;else { Writes++;var before=BeforeWrite;BeforeWrite=null;if(before!=null) before(); }
+    previous=Filters.Select(f=>new WfpKillSwitchStore.OwnedFilter { Id=f.Id,Session=f.Session,Disabled=f.Disabled }).ToList();previousRules=new Dictionary<ulong,KillSwitchRule>(Rules);
+   }
+   public void Commit() { if(!readOnly && FailCommit) throw new InvalidOperationException("Simulated WFP commit failure");previous=null;previousRules=null; }
+   public void Abort() { Aborts++;if(previous!=null) { Filters=previous;Rules=previousRules;previous=null;previousRules=null; } }
+   void Writable() { if(readOnly) throw new InvalidOperationException("Write attempted inside read-only WFP audit"); }
+   public void EnsureObjects() { Writable(); }
+   public bool ValidateObjects(bool required) { if(ReadFailure) throw new InvalidOperationException("Simulated BFE/RPC read error");return true; }
+   public List<WfpKillSwitchStore.OwnedFilter> OwnedFilters() { return Filters.Select(f=>new WfpKillSwitchStore.OwnedFilter { Id=f.Id,Session=f.Session,Disabled=f.Disabled }).ToList(); }
+   public ulong Add(KillSwitchRule rule,Guid session) { Writable();ulong id=++nextId;Filters.Add(new WfpKillSwitchStore.OwnedFilter { Id=id,Session=session });Rules[id]=rule;return id; }
+   public void Delete(ulong id) { Writable();Filters.RemoveAll(f=>f.Id==id);Rules.Remove(id); }
+   public void RemoveObjects() { Writable();RemovedObjects=true; }
+   public void Dispose() { }
+  }
   sealed class FakeStore : IKillSwitchStore {
-   internal List<KillSwitchRule> Rules=new List<KillSwitchRule>();internal bool Removed,Closed,Fail;
-   public void Replace(IList<KillSwitchRule> rules,bool initial) { if(Fail) throw new InvalidOperationException("Simulated atomic update failure");Rules=rules.ToList(); }
+   internal List<KillSwitchRule> Rules=new List<KillSwitchRule>();internal bool Removed,Closed,Fail;internal int Replacements;
+   public void Replace(IList<KillSwitchRule> rules,bool initial) { if(Fail) throw new InvalidOperationException("Simulated atomic update failure");Rules=rules.ToList();Replacements++; }
+   public void VerifyIntegrity() { if(Fail) throw new InvalidOperationException("Simulated WFP read failure"); }
    public void Remove(bool all) { Removed=true;Rules.Clear(); }
    public void Dispose() { Closed=true; }
   }

@@ -1,7 +1,7 @@
 # Apply locally prepared DPAPI profiles after exiting the UI. No subscription
 # downloads, device identifiers, core processes or network settings are touched.
 param(
-    [string]$ClientDirectory='dist-v0.59',
+    [string]$ClientDirectory='dist-v0.75',
     [string]$PreparedPath='cache/prepared-profiles.private.dat',
     [switch]$ValidateOnly
 )
@@ -40,7 +40,7 @@ try {
     $settings.SubscriptionInfo=$selected.Info;$settings.Servers=$selected.Servers;$settings.Selected=$selected.Selected
     $settings.ProfilesInitialized=$true
     if(Test-Path -LiteralPath $path){
-        $backup=$path+'.before-0.59-'+[DateTime]::UtcNow.ToString('yyyyMMddHHmmss')+'.bak'
+        $backup=$path+'.before-0.75-'+[DateTime]::UtcNow.ToString('yyyyMMddHHmmss')+'.bak'
         Copy-Item -LiteralPath $path -Destination $backup -ErrorAction Stop
     }
     [Luna.Storage]::Save($path,$settings)

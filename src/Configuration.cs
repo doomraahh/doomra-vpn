@@ -60,26 +60,20 @@ namespace Luna {
    if(s.Protocol=="hysteria2" && s.Obfs!="") proxy["obfs"]=Obj("type",s.Obfs,"password",s.ObfsPassword);
    return proxy;
   }
-  public static void VerifyCore(string path) {
-   if(!File.Exists(path)) throw new SafeException("Не найден sing-box.exe рядом с приложением. Запустите tools/fetch-core.ps1.");
-   using(var stream=File.OpenRead(path)) using(var sha=SHA256.Create()) {
-    string hash=BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
-    if(hash!=CoreHash) throw new SafeException("Контрольная сумма sing-box.exe не совпадает. Подключение отменено.");
-   }
+  internal static VerifiedCore OpenCore(string path,System.Threading.CancellationToken token) {
+   return VerifiedCore.Acquire(path,CoreHash,"Не найден sing-box.exe рядом с приложением. Запустите tools/fetch-core.ps1.","Контрольная сумма sing-box.exe не совпадает. Подключение отменено.",token);
   }
+  public static void VerifyCore(string path) { using(OpenCore(path,System.Threading.CancellationToken.None)) {} }
   // No plaintext configuration files: sing-box accepts a JSON stream as -c stdin.
   public static ProcessStartInfo StartInfo(string path,string verb) {
    return new ProcessStartInfo(path,verb+" -c stdin") { UseShellExecute=false,RedirectStandardInput=true,RedirectStandardError=true,RedirectStandardOutput=true,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(Path.GetFullPath(path)) };
   }
-  public static void Check(string path,string config) {
-   VerifyCore(path);
-   using(var p=new Process { StartInfo=StartInfo(path,"check") }) {
-    p.Start(); var stderr=p.StandardError.ReadToEndAsync(); var stdout=p.StandardOutput.ReadToEndAsync();
-    using(var input=new StreamWriter(p.StandardInput.BaseStream,new UTF8Encoding(false))) input.Write(config);
-    if(!p.WaitForExit(10000)) { p.Kill(); throw new SafeException("Проверка конфигурации превысила 10 с."); }
-    if(p.ExitCode!=0) throw new SafeException("sing-box отклонил конфигурацию. Проверьте поддержку параметров сервера. Код: "+p.ExitCode+".");
-    System.Threading.Tasks.Task.WaitAll(stderr,stdout);
-   }
+  public static void Check(string path,string config) { Check(path,config,System.Threading.CancellationToken.None); }
+  public static void Check(string path,string config,System.Threading.CancellationToken token) {
+   using(var core=OpenCore(path,token)) Check(core,config,token);
+  }
+  internal static void Check(VerifiedCore core,string config,System.Threading.CancellationToken token) {
+   CoreProcess.Check(core,StartInfo(core.Path,"check"),config,token,10000,"Проверка конфигурации превысила 10 с.","sing-box отклонил конфигурацию. Проверьте поддержку параметров сервера.");
   }
  }
 }

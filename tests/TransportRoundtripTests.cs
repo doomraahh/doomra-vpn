@@ -14,8 +14,8 @@ namespace Luna {
  internal static class TransportRoundtripTests {
   const string Id="11111111-1111-4111-8111-111111111111",Marker="doomra-transport-roundtrip";
   static Dictionary<string,object> O(params object[] args) {return Configuration.Obj(args);}
-  static int Port() {var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();int port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();return port;}
-  sealed class Core : IDisposable {
+  internal static int Port() {var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();int port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();return port;}
+  internal sealed class Core : IDisposable {
    Process process;IDisposable job;
    internal Core(string json,bool xray,int readyPort) {
     string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,xray?"xray.exe":"sing-box.exe");

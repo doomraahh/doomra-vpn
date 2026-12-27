@@ -15,6 +15,7 @@ namespace Luna {
   readonly IKillSwitchStore store;
   readonly NetworkPolicy policy;
   string[] cores;
+  ulong tunnelLuid;
   bool disposed, released;
   KillSwitchSession(NetworkPolicy p,string[] c,IKillSwitchStore s) { policy=p;cores=c;store=s; }
   public static KillSwitchSession Arm(NetworkPolicy policy,params string[] trustedCorePaths) {
@@ -32,13 +33,23 @@ namespace Luna {
   }
   // Call with zero BEFORE stopping/restarting the core; call with the verified
   // interface LUID only after the new tunnel exists. No adapter-name wildcard.
-  public void SetTunnelLuid(ulong luid) { Check(); store.Replace(KillSwitchPlan.Build(policy,cores,luid),false); }
+  public void SetTunnelLuid(ulong luid) {
+   Check();
+   if(luid==tunnelLuid) return;
+   store.Replace(KillSwitchPlan.Build(policy,cores,luid),false);
+   tunnelLuid=luid;
+  }
   internal void PrepareSwitch(string[] paths) {
    Check();
+   if(paths==null || paths.Length==0) throw new ArgumentException("Trusted core paths are required.");
    var next=paths.Select(NetworkPolicy.NormalizePath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+   if(tunnelLuid==0 && new HashSet<string>(cores,StringComparer.OrdinalIgnoreCase).SetEquals(next)) return;
    store.Replace(KillSwitchPlan.Build(policy,next,0),false);
-   cores=next;
+   cores=next;tunnelLuid=0;
   }
+  // Schedule independently of tunnel observations, including while blocked.
+  // Healthy checks are read-only; native errors must stop the trusted cores.
+  public void VerifyIntegrity() { Check();store.VerifyIntegrity(); }
   public void Release() { Check(); store.Remove(false); released=true; }
   void Check() { if(disposed) throw new ObjectDisposedException("KillSwitchSession"); if(released) throw new InvalidOperationException("Kill switch was released."); }
   public void Dispose() { if(!disposed) { disposed=true;store.Dispose(); } }
@@ -47,6 +58,7 @@ namespace Luna {
  }
  internal interface IKillSwitchStore : IDisposable {
   void Replace(IList<KillSwitchRule> rules,bool initial);
+  void VerifyIntegrity();
   void Remove(bool allSessions);
  }
  internal sealed class KillSwitchRule {
@@ -71,6 +83,9 @@ namespace Luna {
     // Core exceptions only authorize outbound establishment. Replies belong to
     // the authorized ALE flow; physical inbound listeners get no exemption.
     if(layer<2) foreach(string core in cores) rules.Add(new KillSwitchRule { Layer=layer,Permit=true,Weight=90,Application=core });
+    // In application include mode the selected-app deny below covers DNS too.
+    // Global DNS denies would also disconnect unselected apps using Dnscache.
+    if(p.ByDomain || p.Mode!="include") {
     foreach(ushort port in new ushort[]{53,853}) foreach(byte protocol in new byte[]{6,17})
      rules.Add(new KillSwitchRule { Layer=layer,Weight=80,Port=port,Protocol=protocol });
     // Windows DNS Client may use encrypted DNS. Block only shared-host HTTPS,
@@ -78,6 +93,7 @@ namespace Luna {
     // service HTTPS when the tunnel is unavailable; the UI must disclose it.
     if(layer<2) foreach(byte protocol in new byte[]{6,17})
      rules.Add(new KillSwitchRule { Layer=layer,Weight=80,Application=System.IO.Path.Combine(Environment.SystemDirectory,"svchost.exe"),Port=443,Protocol=protocol });
+    }
     if(!p.ByDomain && p.Mode=="exclude") foreach(string app in applications)
      rules.Add(new KillSwitchRule { Layer=layer,Permit=true,Weight=60,Application=app });
     if(!p.ByDomain && p.Mode=="include") foreach(string app in applications)
@@ -88,13 +104,79 @@ namespace Luna {
   }
  }
  internal sealed class WfpKillSwitchStore : IKillSwitchStore {
-  IntPtr engine;
-  readonly Guid provider, sublayer, session=Guid.NewGuid();
   const string Marker="doomraVPN.kill-switch.v1";
+  readonly IBackend backend;
+  readonly Guid session=Guid.NewGuid();
+  HashSet<ulong> expectedIds;
+  List<KillSwitchRule> committedRules;
+  internal WfpKillSwitchStore(string ownerSid=null) : this(new NativeBackend(ownerSid)) { }
+  internal WfpKillSwitchStore(IBackend api) { backend=api; }
+  internal interface IBackend : IDisposable {
+   void Begin(bool readOnly);
+   void Commit();
+   void Abort();
+   void EnsureObjects();
+   bool ValidateObjects(bool required);
+   List<OwnedFilter> OwnedFilters();
+   ulong Add(KillSwitchRule rule,Guid session);
+   void Delete(ulong id);
+   void RemoveObjects();
+  }
+  internal sealed class OwnedFilter { internal ulong Id;internal Guid Session;internal bool Disabled; }
+  internal static Guid OwnedKey(string sid,string kind) { using(var hash=SHA256.Create()) { return new Guid(hash.ComputeHash(Encoding.UTF8.GetBytes(Marker+"|"+sid+"|"+kind)).Take(16).ToArray()); } }
+  public void Replace(IList<KillSwitchRule> rules,bool initial) {
+   var nextIds=new HashSet<ulong>();
+   Transaction(delegate {
+    if(initial) backend.EnsureObjects();
+    else if(!backend.ValidateObjects(true)) throw new InvalidOperationException("Kill switch metadata disappeared; explicit recovery is required.");
+    var owned=backend.OwnedFilters();
+    if(!initial) RequireOwner(owned);
+    foreach(var f in owned) { if(initial || f.Session==session) backend.Delete(f.Id); }
+    foreach(var rule in rules) nextIds.Add(backend.Add(rule,session));
+    var installed=backend.OwnedFilters();
+    if(nextIds.Count!=rules.Count || installed.Count!=rules.Count || installed.Any(f=>f.Session!=session || f.Disabled) || !nextIds.SetEquals(installed.Select(f=>f.Id))) throw new InvalidOperationException("WFP did not activate all kill switch filters.");
+   });
+   // Publish the cache only after commit succeeds. It is never proof that the
+   // filters still exist: the independent audit reads the live WFP inventory.
+   expectedIds=nextIds;committedRules=rules.ToList();
+  }
+  public void VerifyIntegrity() {
+   if(expectedIds==null) throw new InvalidOperationException("Kill switch was not armed.");
+   bool intact=false;
+   Transaction(delegate {
+    if(!backend.ValidateObjects(true)) throw new InvalidOperationException("Kill switch metadata disappeared; explicit recovery is required.");
+    var owned=backend.OwnedFilters();RequireOwner(owned);
+    intact=owned.Count==expectedIds.Count && !owned.Any(f=>f.Disabled) && expectedIds.SetEquals(owned.Select(f=>f.Id));
+   },true);
+   // The write transaction rechecks ownership before changing anything. A
+   // concurrent session cannot be taken over between the audit and repair.
+   if(!intact) Replace(committedRules,false);
+  }
+  void RequireOwner(IList<OwnedFilter> owned) {
+   // Shared v1 metadata cannot prove the owner after all own filters vanish.
+   // Refuse recreation or takeover; explicit recovery/reconnect is required.
+   if(!owned.Any(f=>f.Session==session) || owned.Any(f=>f.Session!=session)) throw new InvalidOperationException("Kill switch ownership changed or all filters disappeared; explicit recovery is required.");
+  }
+  public void Remove(bool allSessions) {
+   Transaction(delegate {
+    if(!backend.ValidateObjects(false)) return;
+    foreach(var f in backend.OwnedFilters()) if(allSessions || f.Session==session) backend.Delete(f.Id);
+    if(allSessions) backend.RemoveObjects();
+   });
+  }
+  void Transaction(Action body,bool readOnly=false) {
+   backend.Begin(readOnly); bool committed=false;
+   try { body();backend.Commit();committed=true; }
+   finally { if(!committed) backend.Abort(); }
+  }
+  public void Dispose() { backend.Dispose(); }
+  sealed class NativeBackend : IBackend {
+  IntPtr engine;
+  readonly Guid provider, sublayer;
   const uint NotFoundProvider=0x80320005, NotFoundSublayer=0x80320007;
   static readonly Guid[] Layers={new Guid("c38d57d1-05a7-4c33-904f-7fbceee60e82"),new Guid("4a72393b-319f-44bc-84c3-ba54dcb3b6b4"),new Guid("e1cd9fe7-f4b5-4273-96c0-592e487b8650"),new Guid("a3b42c97-9f04-4672-b87e-cee9c483257f")};
   static readonly Guid AppId=new Guid("d78e1e87-8644-4ea5-9437-d809ecefc971"), LocalInterface=new Guid("4cd62a49-59c3-4969-b7f3-bda5d32890a4"), Flags=new Guid("632ce23b-5167-435c-86d7-e903684aa80c"), RemotePort=new Guid("c35a604d-d22b-4e1a-91b4-68f674ee674b"), Protocol=new Guid("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7");
-  internal WfpKillSwitchStore(string ownerSid=null) {
+  internal NativeBackend(string ownerSid) {
    if(IntPtr.Size!=8) throw new PlatformNotSupportedException("Kill switch requires the x64 application.");
    string sid=ownerSid;
    if(sid==null) using(var identity=WindowsIdentity.GetCurrent()) { if(identity.User==null) throw new InvalidOperationException("No Windows user SID.");sid=identity.User.Value; }
@@ -102,33 +184,12 @@ namespace Luna {
    // Null session => non-dynamic session. RPC_C_AUTHN_WINNT=10.
    Check(Native.FwpmEngineOpen0(null,10,IntPtr.Zero,IntPtr.Zero,out engine));
   }
-  internal static Guid OwnedKey(string sid,string kind) { using(var hash=SHA256.Create()) { return new Guid(hash.ComputeHash(Encoding.UTF8.GetBytes(Marker+"|"+sid+"|"+kind)).Take(16).ToArray()); } }
-  public void Replace(IList<KillSwitchRule> rules,bool initial) {
-   Transaction(delegate {
-    EnsureObjects();
-    var owned=OwnedFilters();
-    if(!initial && !owned.Any(f=>f.Session==session)) throw new InvalidOperationException("Kill switch ownership changed; refusing to modify another session.");
-    foreach(var f in owned) { if(initial || f.Session==session) Check(Native.FwpmFilterDeleteById0(engine,f.Id)); }
-    foreach(var rule in rules) Add(rule);
-    var installed=OwnedFilters().Where(f=>f.Session==session).ToList();
-    if(installed.Count!=rules.Count || installed.Any(f=>f.Disabled)) throw new InvalidOperationException("WFP did not activate all kill switch filters.");
-   });
-  }
-  public void Remove(bool allSessions) {
-   Transaction(delegate {
-    if(!ValidateObjects(false)) return;
-    foreach(var f in OwnedFilters()) if(allSessions || f.Session==session) Check(Native.FwpmFilterDeleteById0(engine,f.Id));
-    // Explicit recovery also drops only our verified metadata, so a disabled
-    // provider left after a BFE restart can be recreated on the next connection.
-    if(allSessions) { var key=sublayer;Check(Native.FwpmSubLayerDeleteByKey0(engine,ref key));key=provider;Check(Native.FwpmProviderDeleteByKey0(engine,ref key)); }
-   });
-  }
-  void Transaction(Action body) {
-   Check(Native.FwpmTransactionBegin0(engine,0)); bool committed=false;
-   try { body();Check(Native.FwpmTransactionCommit0(engine));committed=true; }
-   finally { if(!committed) Native.FwpmTransactionAbort0(engine); }
-  }
-  void EnsureObjects() {
+  public void Begin(bool readOnly) { Check(Native.FwpmTransactionBegin0(engine,readOnly?1u:0u)); }
+  public void Commit() { Check(Native.FwpmTransactionCommit0(engine)); }
+  public void Abort() { Native.FwpmTransactionAbort0(engine); }
+  public void Delete(ulong id) { Check(Native.FwpmFilterDeleteById0(engine,id)); }
+  public void RemoveObjects() { var key=sublayer;Check(Native.FwpmSubLayerDeleteByKey0(engine,ref key));key=provider;Check(Native.FwpmProviderDeleteByKey0(engine,ref key)); }
+  public void EnsureObjects() {
    if(ValidateObjects(false)) return;
    using(var mem=new NativeMemory()) {
     var p=new Provider { Key=provider,Display=mem.Display("VPN kill switch"),Flags=1,Data=mem.Blob(Encoding.UTF8.GetBytes(Marker)) };
@@ -138,7 +199,7 @@ namespace Luna {
    }
    if(!ValidateObjects(true)) throw new InvalidOperationException("Cannot establish kill switch ownership.");
   }
-  bool ValidateObjects(bool required) {
+  public bool ValidateObjects(bool required) {
    IntPtr ptr=IntPtr.Zero; var key=provider;
    uint result=Native.FwpmProviderGetByKey0(engine,ref key,out ptr);
    if(result==NotFoundProvider && !required) return false;
@@ -152,8 +213,7 @@ namespace Luna {
    finally { Native.FwpmFreeMemory0(ref ptr); }
    return true;
   }
-  sealed class OwnedFilter { internal ulong Id;internal Guid Session;internal bool Disabled; }
-  List<OwnedFilter> OwnedFilters() {
+  public List<OwnedFilter> OwnedFilters() {
    var found=new List<OwnedFilter>();IntPtr enumeration;
    Check(Native.FwpmFilterCreateEnumHandle0(engine,IntPtr.Zero,out enumeration));
    try {
@@ -173,7 +233,7 @@ namespace Luna {
    } finally { Native.FwpmFilterDestroyEnumHandle0(engine,enumeration); }
    return found;
   }
-  void Add(KillSwitchRule r) {
+  public ulong Add(KillSwitchRule r,Guid session) {
    using(var mem=new NativeMemory()) {
     var conditions=new List<Condition>();
     if(r.Application!=null) conditions.Add(new Condition { Key=AppId,Value=new Value { Type=12,Data=mem.App(r.Application) } });
@@ -182,13 +242,13 @@ namespace Luna {
     if(r.Port!=0) conditions.Add(new Condition { Key=RemotePort,Value=new Value { Type=2,Data=new IntPtr(r.Port) } });
     if(r.Protocol!=0) conditions.Add(new Condition { Key=Protocol,Value=new Value { Type=1,Data=new IntPtr(r.Protocol) } });
     var f=new Filter { Key=Guid.NewGuid(),Display=mem.Display("VPN "+(r.Permit?"exception":"protection")),Flags=1,Provider=mem.Struct(provider),Data=mem.Blob(session.ToByteArray()),Layer=Layers[r.Layer],Sublayer=sublayer,Weight=new Value { Type=4,Data=mem.Struct(r.Weight) },Count=(uint)conditions.Count,Conditions=mem.Array(conditions),Action=new FilterAction { Type=r.Permit?0x1002u:0x1001u } };
-    ulong id;Check(Native.FwpmFilterAdd0(engine,ref f,IntPtr.Zero,out id));
+    ulong id;Check(Native.FwpmFilterAdd0(engine,ref f,IntPtr.Zero,out id));return id;
    }
+  }
+  public void Dispose() { if(engine!=IntPtr.Zero) { Native.FwpmEngineClose0(engine);engine=IntPtr.Zero; } }
   }
   static bool Matches(Blob b,byte[] expected) { if(b.Size!=expected.Length || b.Data==IntPtr.Zero) return false;var actual=new byte[expected.Length];Marshal.Copy(b.Data,actual,0,actual.Length);return actual.SequenceEqual(expected); }
   static void Check(uint result) { if(result!=0) throw new SafeException("Windows не смог применить Kill switch (WFP 0x"+result.ToString("X8")+"). Подключение остановлено; используйте восстановление сети при необходимости."); }
-  public void Dispose() { if(engine!=IntPtr.Zero) { Native.FwpmEngineClose0(engine);engine=IntPtr.Zero; } }
-
   // SDK layouts (fwpmtypes.h/fwptypes.h). The context union is 16 bytes,
   // aligned to 8, because it contains BOTH UINT64 and GUID members.
   [StructLayout(LayoutKind.Sequential)] internal struct Display { internal IntPtr Name,Description; }

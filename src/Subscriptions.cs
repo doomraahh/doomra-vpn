@@ -26,11 +26,27 @@ namespace Luna {
   public string[] Alpn=new string[0];
   public int Port;
   public override string ToString() { return Name; }
+  // Framework reflection may return fields in a different order after a GC. Use
+  // declaration order (the normal 0.70 representation) for persistent check keys.
+  static readonly System.Reflection.FieldInfo[] identityFields=typeof(Server)
+   .GetFields(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public)
+   .OrderBy(field=>field.MetadataToken).ToArray();
+  System.Collections.Specialized.OrderedDictionary Identity(int depth) {
+   if(depth>=4) throw new SafeException("Каскад содержит цикл или больше четырёх узлов.");
+   var fields=new System.Collections.Specialized.OrderedDictionary(identityFields.Length);
+   foreach(var field in identityFields) {
+    object value=field.GetValue(this);
+    if(field.Name=="Name") value="";
+    else if(field.Name=="Dialer" && Dialer!=null) value=Dialer.Identity(depth+1);
+    else if(field.Name=="XhttpMux" && XhttpMux!=null && XhttpMux.Count>1)
+     value=new SortedDictionary<string,string>(XhttpMux,StringComparer.Ordinal);
+    fields.Add(field.Name,value);
+   }
+   return fields;
+  }
   internal string CheckKey() {
-   var copy=(Server)MemberwiseClone();
-   copy.Name="";
    using(var sha=System.Security.Cryptography.SHA256.Create())
-    return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(Json.Write(copy))));
+    return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(Json.Write(Identity(0)))));
   }
  }
  public class ImportResult { public int DuplicateCount; public List<Server> Servers=new List<Server>(); public List<string> Errors=new List<string>(); public List<string> Notes=new List<string>(); }

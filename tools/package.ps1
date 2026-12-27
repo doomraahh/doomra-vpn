@@ -1,4 +1,4 @@
-param([string]$InputDirectory='dist-v0.59',[string]$ArchivePath='releases/doomraVPN-0.59-windows-x64.zip')
+param([string]$InputDirectory='dist-v0.75',[string]$ArchivePath='releases/doomraVPN-0.75-windows-x64.zip')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 $stage=(Resolve-Path -LiteralPath $InputDirectory).Path
@@ -7,7 +7,7 @@ $source=Join-Path $stage 'source'
 $documentation=Join-Path $stage 'docs'
 New-Item -ItemType Directory -Force $source,$documentation | Out-Null
 Copy-Item src,tests,tools,docs,assets,installer -Destination $source -Recurse -Force
-Copy-Item README.md,LICENSE,.gitignore -Destination $source -Force
+Copy-Item README.md,LICENSE,.gitignore,AGENTS.md,.ignore -Destination $source -Force
 Copy-Item docs/* -Destination $documentation -Recurse -Force
 Copy-Item README.md $stage -Force
 $shippingNames=@('doomraVPN.exe','doomraVPN.exe.config','doomra.ico','sing-box.exe','xray.exe','xray-LICENSE.txt','LICENSE','sing-box-LICENSE.txt','README.md')

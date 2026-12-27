@@ -8,39 +8,36 @@ using System.Windows.Forms;
 using System.Text.RegularExpressions;
 namespace Luna {
  internal sealed class UiAction { internal string Text; internal bool Enabled; internal UiAction(string text) { Text=text; } }
- internal sealed class DashboardDetails { internal NetworkPolicy Network; internal int AppScroll; internal bool NetworkEditAllowed=true,NetworkSessionActive,Installed,LaunchAtLogin,ConnectAtLogin; internal SubscriptionInfo Subscription; internal string Elapsed="00:00:00",Upload="—",Download="—",Speed=MetricText.Speed(null,null),Notice="Из личного кабинета провайдера"; internal float Angle,ArcAngle,SuccessRing; internal bool SubscriptionVisible,SubscriptionHasValue,LocalProfile,DirectProfile,Moving,WaitingArc,CanRefresh,Dropdown,Light,KeyboardFocus,NewProfile,SettingsPage; internal string Menu="",ProfileName="Основной"; internal List<string> ProfileNames=new List<string>(); internal int ProfileIndex,ProfileScroll; internal string DeleteName=""; }
+ internal sealed class DashboardDetails {
+  internal ThemeMode Theme;
+  internal string ProtectionText="";
+  internal bool PolicyChanged;
+  internal int DiagnosticCount; internal bool DiagnosticsPaused; internal string DiagnosticVersion; internal NetworkPolicy Network; internal int AppScroll; internal bool NetworkEditAllowed=true,NetworkSessionActive,Installed,LaunchAtLogin,ConnectAtLogin; internal SubscriptionInfo Subscription; internal string Elapsed="00:00:00",Upload="—",Download="—",Speed=MetricText.Speed(null,null),Notice="Из личного кабинета провайдера"; internal float Angle,ArcAngle,SuccessRing; internal bool SubscriptionVisible,SubscriptionHasValue,LocalProfile,DirectProfile,Moving,WaitingArc,CanRefresh,Dropdown,KeyboardFocus,NewProfile,SettingsPage,DiagnosticsPage; internal string Menu="",ProfileName="Основной"; internal List<string> ProfileNames=new List<string>(); internal int ProfileIndex,ProfileScroll; internal string DeleteName=""; }
  internal sealed class UiSelection { internal string Text="Не выбран"; }
- internal sealed class DashboardList {
+ internal sealed partial class DashboardList {
   internal List<Server> Items=new List<Server>(); internal Dictionary<Server,ServerCheckResult> Checks=new Dictionary<Server,ServerCheckResult>();
-  internal const int RowHeight=40,RowPitch=44;
+  internal const int RowHeight=45,RowPitch=47;
   internal int Selected=-1,Hover=-1,Scroll,Viewport=400; internal bool Enabled=true,CanChoose=true;
   internal event Action<int> SelectedChanged;
   internal int MaxScroll { get { return Math.Max(0,Math.Max(0,Items.Count*RowPitch-(RowPitch-RowHeight))-Viewport); } }
-  internal void Assign(List<Server> items,Dictionary<Server,ServerCheckResult> checks,int selected) { Items=items; Checks=checks; Selected=selected; ScrollTo(Scroll); }
   internal void ScrollTo(int offset) { Scroll=Math.Max(0,Math.Min(MaxScroll,offset)); }
-  internal void Choose(int index) { if(!Enabled || !CanChoose || index<0 || index>=Items.Count) return; bool changed=index!=Selected; Selected=index; if(index*RowPitch<Scroll) ScrollTo(index*RowPitch); if(index*RowPitch+RowHeight>Scroll+Viewport) ScrollTo(index*RowPitch+RowHeight-Viewport); var callback=SelectedChanged; if(changed && callback!=null) callback(index); }
- }
- internal struct ServerTableColumns {
-  internal const float ScrollbarSpace=12;
-  internal const float NameInset=32;
-  internal readonly RectangleF Server,Protocol,Status,Checked,Latency;
-  internal RectangleF Name { get { return new RectangleF(Server.X+NameInset,Server.Y,Server.Width-NameInset,Server.Height); } }
-  internal ServerTableColumns(RectangleF row) {
-   const float inset=8,gap=4,protocol=92,status=92,timeWidth=106,latencyWidth=76;
-   float latencyX=row.Right-inset-latencyWidth;
-   float timeX=latencyX-gap-timeWidth;
-   float statusX=timeX-gap-status;
-   float protocolX=statusX-gap-protocol;
-   Server=new RectangleF(row.X+inset,row.Y,protocolX-gap-row.X-inset,row.Height);
-   Protocol=new RectangleF(protocolX,row.Y,protocol,row.Height);
-   Status=new RectangleF(statusX,row.Y,status,row.Height);
-   Checked=new RectangleF(timeX,row.Y,timeWidth,row.Height);
-   Latency=new RectangleF(latencyX,row.Y,latencyWidth,row.Height);
+  internal void RevealSelection() {
+   if(Selected<0 || Selected>=Items.Count) return;
+   int y=Selected*RowPitch;
+   if(y<Scroll) ScrollTo(y);
+   else if(y+RowHeight>Scroll+Viewport) ScrollTo(y+RowHeight-Viewport);
+  }
+  internal void Choose(int index) {
+   if(!Enabled || !CanChoose || index<0 || index>=Items.Count) return;
+   bool changed=index!=Selected;
+   CursorRow=Selected=index; active=Items[index]; RevealSelection();
+   var callback=SelectedChanged; if(changed && callback!=null) callback(index);
   }
  }
  internal sealed class DashboardLayout {
-  internal RectangleF ConnectCard,SelectedCard,ServersCard,Connect,Add,Check,List,Footer,RefreshProfile,Popup,Input,Submit,Dismiss,NameInput,SubscriptionEye,SubscriptionCopy,ImportFile,ImportText,Settings,SettingsPage,Back,ThemeRow,PageThemeToggle,Delete,Minimize,Maximize,Close;
+  internal RectangleF ConnectCard,SelectedCard,ServersCard,Connect,Add,Check,List,Footer,RefreshProfile,Popup,Input,Submit,Dismiss,NameInput,SubscriptionEye,SubscriptionCopy,ImportFile,ImportText,Settings,SettingsPage,Back,Delete,Minimize,Maximize,Close;
   internal readonly Size Size;
+  internal RectangleF Search,ClearSearch,OnlyFavorites,Sort;
   internal DashboardLayout(Size size) {
    Size=size; float width=size.Width,height=size.Height,left=280,gap=24,pad=24,top=76;
    ConnectCard=new RectangleF(pad,top,left,280);
@@ -53,11 +50,13 @@ namespace Luna {
    Settings=new RectangleF(RefreshProfile.X-52,Add.Y,40,40);
    SettingsPage=new RectangleF(pad,top,width-pad*2,height-top-pad);
    Back=new RectangleF(pad+24,top+24,112,40);
-   ThemeRow=new RectangleF(pad+24,top+136,width-pad*2-48,88);
-   PageThemeToggle=new RectangleF(ThemeRow.Right-76,ThemeRow.Y+30,52,28);
    Delete=new RectangleF(ServersCard.Right-84,top+88,40,32);
    Footer=new RectangleF(ServersCard.X+24,ServersCard.Bottom-112,ServersCard.Width-48,104);
-   float listTop=top+118;
+   Sort=new RectangleF(ServersCard.Right-24-166,top+84,166,36);
+   OnlyFavorites=new RectangleF(Sort.X-8-126,Sort.Y,126,36);
+   Search=RectangleF.FromLTRB(ServersCard.X+24,Sort.Y,OnlyFavorites.X-8,Sort.Bottom);
+   ClearSearch=new RectangleF(Search.Right-32,Search.Y,32,Search.Height);
+   float listTop=Sort.Bottom+10;
    List=new RectangleF(ServersCard.X+24,listTop,ServersCard.Width-48,Footer.Y-listTop-16);
    Popup=new RectangleF(ServersCard.Right-Math.Min(448,ServersCard.Width-48)-24,Add.Bottom+12,Math.Min(448,ServersCard.Width-48),388);
 
@@ -78,10 +77,11 @@ namespace Luna {
   internal RectangleF ProfileEdit(int index,int offset) { var r=ProfileRow(index,offset); return new RectangleF(r.Right-44,r.Y,44,44); }
   internal string Hit(PointF point) {
    if(Close.Contains(point)) return "close"; if(Maximize.Contains(point)) return "max"; if(Minimize.Contains(point)) return "min";
+   if(Search.Contains(point)) return "search"; if(OnlyFavorites.Contains(point)) return "favorites"; if(Sort.Contains(point)) return "sort";
    if(Connect.Contains(point)) return "connect"; if(Add.Contains(point)) return "add"; if(Check.Contains(point)) return "check"; if(RefreshProfile.Contains(point)) return "refresh-profile"; if(Settings.Contains(point)) return "settings"; return "";
   }
  }
- internal static class Dashboard {
+ internal static partial class Dashboard {
   [ThreadStatic] static TextCanvas.Batch liveText;
   internal static Color Text { get { return Palette.Text; } }
   internal static Color Muted { get { return Palette.Muted; } }
@@ -89,7 +89,7 @@ namespace Luna {
   internal static string ConnectionText(string state,bool online) {
    if(online) return "Подключено";
    switch(state) {
-    case "BLOCKED": return "Защита активна";
+    case "BLOCKED": return "Трафик заблокирован";
     case "VERIFYING": return "Проверяем связь…";
     case "SWITCHING": return "Меняем сервер…";
     case "CONNECTING": return "Запускаем VPN…";
@@ -106,11 +106,7 @@ namespace Luna {
   internal static void Line(Graphics g,RectangleF r,Color color,float radius=14) { using(var path=Round(r,radius)) using(var pen=new Pen(color,1)) g.DrawPath(pen,path); }
   internal static void DrawCloseButton(Graphics g,RectangleF bounds,bool highlighted) {
    if(highlighted) Fill(g,RectangleF.Inflate(bounds,-4,-6),Color.FromArgb(100,78,78,78),7);
-   float x=bounds.X+bounds.Width/2,y=bounds.Y+bounds.Height/2+1;
-   using(var pen=new Pen(Text,1.2f)) {
-    g.DrawLine(pen,x-5,y-5,x+5,y+5);
-    g.DrawLine(pen,x+5,y-5,x-5,y+5);
-   }
+   Icon(g,bounds,"close",Text);
   }
   internal static void Label(Graphics g,string text,RectangleF r,float size,Color color,bool bold=false,bool center=false,bool wrap=false) {
    var flags=TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis;
@@ -157,13 +153,15 @@ namespace Luna {
    }
   }
   internal static void Card(Graphics g,RectangleF r) {
+   if(Palette.Black) { Fill(g,r,Palette.Surface,16); return; }
    using(var path=Round(r,16)) using(var gradient=new LinearGradientBrush(r,Palette.Surface,Palette.SurfaceBottom,90)) g.FillPath(gradient,path);
    Line(g,r,Palette.Border,16);
   }
   internal static void Button(Graphics g,RectangleF r,UiAction action,string id,string hot,string pressed,int focus,bool primary) {
    bool hover=hot==id && action.Enabled,down=pressed==id && action.Enabled;
    Color color=primary?(action.Enabled?(down?Palette.Gray(Palette.Light?60:185):Accent):Palette.Gray(Palette.Light?215:72)):(hover?Palette.Hover:Palette.SurfaceBottom);
-   Fill(g,r,color,10);
+   if(Palette.Black && id=="connect" && action.Enabled) DrawMetalButton(g,r,hover,down);
+   else Fill(g,r,color,10);
    if(!primary) Line(g,r,Palette.Border,10);
    var label=r;
    if(id=="add") label.Width-=22;
@@ -177,19 +175,7 @@ namespace Luna {
    }
   }
   internal static void Icon(Graphics g,RectangleF r,string id,Color color) {
-   using(var pen=new Pen(color,1.8f) { StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round }) {
-    float x=r.X+r.Width/2,y=r.Y+r.Height/2;
-    if(id=="refresh") { g.DrawArc(pen,x-8,y-8,16,16,40,285); g.DrawLine(pen,x+7,y-7,x+8,y-2); g.DrawLine(pen,x+8,y-2,x+3,y-3); }
-    else if(id=="pulse") { g.DrawLines(pen,new[]{new PointF(x-9,y),new PointF(x-5,y),new PointF(x-2,y-7),new PointF(x+2,y+7),new PointF(x+5,y),new PointF(x+9,y)}); }
-    else if(id=="stop") { g.DrawRectangle(pen,x-6,y-6,12,12); }
-    else if(id=="edit") { g.DrawLine(pen,x-6,y+5,x+5,y-6); g.DrawLine(pen,x-6,y+5,x-7,y+8); g.DrawLine(pen,x-7,y+8,x-3,y+7); g.DrawLine(pen,x+3,y-7,x+7,y-3); }
-    else if(id=="settings") { g.DrawEllipse(pen,x-6,y-6,12,12); g.DrawEllipse(pen,x-2,y-2,4,4); for(int i=0;i<8;i++) { double a=i*Math.PI/4; g.DrawLine(pen,x+(float)Math.Cos(a)*7,y+(float)Math.Sin(a)*7,x+(float)Math.Cos(a)*9,y+(float)Math.Sin(a)*9); } }
-    else if(id=="trash") { g.DrawLine(pen,x-7,y-5,x+7,y-5); g.DrawLine(pen,x-3,y-8,x+3,y-8); g.DrawLine(pen,x-5,y-2,x-4,y+8); g.DrawLine(pen,x+5,y-2,x+4,y+8); g.DrawLine(pen,x-4,y+8,x+4,y+8); }
-    else if(id=="eye" || id=="eye-off") {g.DrawBezier(pen,x-8,y,x-3,y-7,x+3,y-7,x+8,y);g.DrawBezier(pen,x-8,y,x-3,y+7,x+3,y+7,x+8,y);g.DrawEllipse(pen,x-2,y-2,4,4);if(id=="eye-off") g.DrawLine(pen,x-7,y-7,x+7,y+7);}
-    else if(id=="copy-subscription") {g.DrawRectangle(pen,x-3,y-4,9,11);g.DrawLine(pen,x-6,y+3,x-6,y-7);g.DrawLine(pen,x-6,y-7,x+2,y-7);}
-    else if(id=="tick") { g.DrawLine(pen,x-5,y,x-1,y+4); g.DrawLine(pen,x-1,y+4,x+6,y-4); }
-    else if(id=="down") { g.DrawLine(pen,x-4,y-2,x,y+2); g.DrawLine(pen,x,y+2,x+4,y-2); }
-   }
+   ButtonIcons.Draw(g,r,id,color);
   }
   static void IconButton(Graphics g,RectangleF r,string id,bool enabled,string hot,string pressed,bool focused,string glyph=null) {
    Fill(g,r,hot==id && enabled?Palette.Hover:Palette.SurfaceBottom,10);
@@ -207,6 +193,15 @@ namespace Luna {
   sealed class CachedTitle {
    internal string Name,Host,Title;
   }
+  static readonly Regex[] titlePrefixes=TitlePrefixes();
+  static Regex[] TitlePrefixes() {
+   var patterns=new Regex[CountryTitles.GetLength(0)];
+   for(int i=0;i<patterns.Length;i++) {
+    string aliases=string.Join("|",Array.ConvertAll(CountryTitles[i,0].Split('|'),alias=>alias.Length==2?"(?-i:"+Regex.Escape(alias.ToUpperInvariant())+")":Regex.Escape(alias)));
+    patterns[i]=new Regex("^("+aliases+@")(?![\p{L}\p{N}])",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+   }
+   return patterns;
+  }
   static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Server,CachedTitle> ServerTitles=new System.Runtime.CompilerServices.ConditionalWeakTable<Server,CachedTitle>();
   internal static string ServerTitle(Server server) {
    var cached=ServerTitles.GetValue(server,key=>new CachedTitle());
@@ -222,8 +217,7 @@ namespace Luna {
    text=Regex.Replace(text,@"\s+"," ").Trim();
    if(text.StartsWith("EU ",StringComparison.Ordinal)) text=text.Substring(3);
    for(int i=0;i<CountryTitles.GetLength(0);i++) {
-    string aliases=string.Join("|",Array.ConvertAll(CountryTitles[i,0].Split('|'),alias=>alias.Length==2?"(?-i:"+Regex.Escape(alias.ToUpperInvariant())+")":Regex.Escape(alias)));
-    var match=Regex.Match(text,"^("+aliases+@")(?![\p{L}\p{N}])",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    var match=titlePrefixes[i].Match(text);
     if(!match.Success) continue;
     string suffix=text.Substring(match.Length).Trim();
     suffix=Regex.Replace(suffix,@"(?:^|\s)"+CountryTitles[i,2]+@"$","",RegexOptions.IgnoreCase).Trim();
@@ -242,8 +236,8 @@ namespace Luna {
     g.DrawImage(image,fit); g.Restore(save);
    } else using(var pen=new Pen(Muted,1.2f)) { float x=r.X+r.Width/2,y=r.Y+r.Height/2; g.DrawEllipse(pen,x-8,y-8,16,16); g.DrawEllipse(pen,x-3,y-8,6,16); g.DrawLine(pen,x-8,y,x+8,y); }
   }
-  internal static void DrawConnection(Graphics g,DashboardLayout layout,UiAction connect,string state,bool online,string hot,string pressed,int focus,DashboardDetails details,bool repaintBackground=true) {
-   Palette.Light=details.Light;
+  internal static void DrawConnection(Graphics g,DashboardLayout layout,UiAction connect,string state,bool online,string hot,string pressed,int focus,DashboardDetails details,bool repaintBackground=true,bool hasSelection=false) {
+   Palette.Theme=details.Theme;
    if(!details.KeyboardFocus) focus=-1;
    g.SmoothingMode=SmoothingMode.AntiAlias; g.InterpolationMode=liveText==null?InterpolationMode.HighQualityBicubic:InterpolationMode.Low;
    if(repaintBackground) DrawBackground(g,RectangleF.Inflate(layout.ConnectCard,2,2));
@@ -268,12 +262,20 @@ namespace Luna {
    }
    string status=ConnectionText(state,online);
    Label(g,status,new RectangleF(c.X+16,c.Y+144,c.Width-32,32),20,Text,false,true);
-   string hint=online?details.Speed:(state=="VERIFYING"?"Проверяем доступ через VPN":(state=="CONNECTING" || state=="SWITCHING"?"Настраиваем сетевой адаптер":"Выберите сервер в списке"));
+   string hint=hasSelection?"Готово к подключению":"Выберите сервер в списке";
+   if(online) hint=details.Speed;
+   else if(state=="VERIFYING") hint="Проверяем доступ через VPN";
+   else if(state=="CONNECTING" || state=="SWITCHING") hint="Настраиваем сетевой адаптер";
+   if(state=="BLOCKED") hint="Сработал Kill switch";
+   else if(state=="RETRYING") hint="Повторяем подключение…";
+   else if(state=="STOPPING") hint="Завершаем сеанс…";
+   else if(!online && !details.NetworkSessionActive && details.Network!=null && details.Network.NeedsSelection)
+    hint=details.Network.ByDomain?"Список сайтов пуст":"Список приложений пуст";
    Label(g,hint,new RectangleF(c.X+16,c.Y+180,c.Width-32,24),13,online?Text:Muted,false,true);
    Button(g,layout.Connect,connect,"connect",hot,pressed,focus,true);
   }
-  internal static void DrawServerViewport(Graphics g,DashboardLayout layout,DashboardList list,bool light) {
-   Palette.Light=light;
+  internal static void DrawServerViewport(Graphics g,DashboardLayout layout,DashboardList list,ThemeMode theme) {
+   Palette.Theme=theme;
    g.SmoothingMode=SmoothingMode.AntiAlias; g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit; g.InterpolationMode=InterpolationMode.HighQualityBicubic;
    var saved=g.Save();
    g.SetClip(layout.List,CombineMode.Intersect);
@@ -284,31 +286,7 @@ namespace Luna {
   static void DrawServerRows(Graphics g,DashboardLayout layout,DashboardList list) {
    var clipState=g.Save(); g.SetClip(layout.List,CombineMode.Intersect);
    if(liveText!=null) liveText.Clip=liveText.Pixels(layout.List);
-   if(list.Items.Count==0) {
-    Label(g,"Здесь появятся серверы",new RectangleF(layout.List.X,layout.List.Y+72,layout.List.Width,32),15,Text,false,true);
-    Label(g,"Профили → Добавить",new RectangleF(layout.List.X,layout.List.Y+108,layout.List.Width,28),12,Muted,false,true);
-   }
-   int first=list.Scroll/DashboardList.RowPitch;
-   int last=Math.Min(list.Items.Count-1,(int)(list.Scroll+layout.List.Height)/DashboardList.RowPitch);
-   for(int i=first;i<=last;i++) {
-    float y=layout.List.Y+i*DashboardList.RowPitch-list.Scroll; if(y+DashboardList.RowHeight<layout.List.Top || y>layout.List.Bottom) continue;
-    var r=new RectangleF(layout.List.X,y,layout.List.Width-ServerTableColumns.ScrollbarSpace,DashboardList.RowHeight); bool chosen=i==list.Selected;
-    if(chosen) { Fill(g,r,Palette.Selection,8); Line(g,r,Palette.Border,8); }
-    else if(i==list.Hover && list.Enabled && list.CanChoose) Fill(g,r,Palette.Hover,8);
-    else if(i<list.Items.Count-1) using(var divider=new Pen(Palette.Border)) g.DrawLine(divider,r.X+12,r.Bottom+2,r.Right-12,r.Bottom+2);
-    Server server=list.Items[i]; ServerCheckResult result; list.Checks.TryGetValue(server,out result);
-    var columns=new ServerTableColumns(r);
-    Flag(g,new RectangleF(columns.Server.X,r.Y+11,24,18),CountryFlags.Resolve(server.Name,server.Host));
-    Label(g,ServerTitle(server),columns.Name,13,Text);
-    Label(g,server.Protocol.ToUpperInvariant()+"/"+server.Transport.ToUpperInvariant(),columns.Protocol,13,Muted);
-    string status=result==null?"Не проверен":result.Text;
-    bool checkedServer=result!=null && result.CheckedAt.HasValue;
-    Color color=Muted;
-    if(checkedServer) color=status=="Доступен"?(Palette.Light?Color.FromArgb(23,101,60):Color.FromArgb(121,201,156)):(Palette.Light?Color.FromArgb(161,35,53):Color.FromArgb(243,152,157));
-    Label(g,status=="Ошибка проверки"?"Ошибка":status,columns.Status,13,color,checkedServer);
-    Label(g,checkedServer?result.CompactTimeLabel:"—",columns.Checked,13,checkedServer?Text:Muted);
-    Label(g,result==null?"—":result.LatencyLabel,columns.Latency,13,result!=null && result.LatencyMilliseconds.HasValue?Text:Muted,false,true);
-   }
+   DrawBrowserRows(g,layout,list);
    g.Restore(clipState);
    if(liveText!=null) liveText.Clip=null;
    if(list.MaxScroll>0) {
@@ -316,18 +294,9 @@ namespace Luna {
     Fill(g,new RectangleF(layout.List.Right-5,layout.List.Y+4+(track-thumb)*list.Scroll/list.MaxScroll,3,thumb),Color.FromArgb(105,149,149,149),1.5f);
    }
   }
-  static void DrawServerHeaders(Graphics g,DashboardLayout layout) {
-   var header=new RectangleF(layout.List.X,layout.List.Top-28,layout.List.Width-ServerTableColumns.ScrollbarSpace,26);
-   var columns=new ServerTableColumns(header);
-   Label(g,"Сервер",columns.Name,13,Muted,true);
-   Label(g,"Протокол",columns.Protocol,13,Muted,true);
-   Label(g,"Статус",columns.Status,13,Muted,true);
-   Label(g,"Проверено",columns.Checked,13,Muted,true);
-   Label(g,"Задержка",columns.Latency,13,Muted,true,true);
-  }
   internal static void DrawSessionFooter(Graphics g,DashboardLayout layout,DashboardDetails details,bool repaintBackground=false) {
    if(repaintBackground) {
-    Palette.Light=details.Light; g.SmoothingMode=SmoothingMode.AntiAlias;
+    Palette.Theme=details.Theme; g.SmoothingMode=SmoothingMode.AntiAlias;
     Card(g,layout.ServersCard);
    }
    var footer=layout.Footer;
@@ -349,7 +318,7 @@ namespace Luna {
    }
   }
   internal static void Draw(Graphics g,DashboardLayout layout,DashboardList list,UiAction connect,UiAction add,UiAction check,string state,bool online,string hot,string pressed,int focus,bool maximized,DashboardDetails details) {
-   Palette.Light=details.Light;
+   Palette.Theme=details.Theme;
    if(!details.KeyboardFocus) focus=-1;
    g.SmoothingMode=SmoothingMode.AntiAlias; g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit; g.InterpolationMode=liveText==null?InterpolationMode.HighQualityBicubic:InterpolationMode.Low;
    DrawBackground(g,new RectangleF(0,0,layout.Size.Width,layout.Size.Height));
@@ -359,24 +328,22 @@ namespace Luna {
    g.InterpolationMode=interpolation;
    Label(g,"VPN",new RectangleF(57,12,30,25),12,Muted);
    using(var dot=new SolidBrush(online?Color.FromArgb(104,200,135):Color.FromArgb(229,104,116))) g.FillEllipse(dot,89,20,7,7);
+   Label(g,details.ProtectionText,new RectangleF(116,12,layout.Minimize.X-128,25),12,details.PolicyChanged?Text:Muted);
    using(var line=new Pen(Color.FromArgb(27,170,170,170))) g.DrawLine(line,24,49,layout.Size.Width-24,49);
    foreach(string id in new[]{"min","max","close"}) {
     RectangleF r=id=="min"?layout.Minimize:(id=="max"?layout.Maximize:layout.Close);
     if(id=="close") { DrawCloseButton(g,r,hot==id); continue; }
     if(hot==id) Fill(g,new RectangleF(r.X+4,r.Y+6,r.Width-8,r.Height-12),Color.FromArgb(40,119,119,119),7);
-    using(var pen=new Pen(Text,1.2f)) { float x=r.X+19,y=r.Y+20;
-     if(id=="min") g.DrawLine(pen,x,y+4,x+10,y+4);
-     else { if(maximized) { g.DrawRectangle(pen,x+2,y,9,8); g.DrawRectangle(pen,x,y+2,9,8); } else g.DrawRectangle(pen,x,y,10,9); }
-    }
+    Icon(g,r,id=="max" && maximized?"restore":id,Text);
    }
    if(details.SettingsPage) { NetworkSettingsView.Draw(g,layout,details,hot,pressed,focus); return; }
    Card(g,layout.ServersCard);
-   var selected=list.Selected>=0 && list.Selected<list.Items.Count?list.Items[list.Selected]:null;
+   var selected=list.Current;
    Card(g,layout.SelectedCard);
-   DrawConnection(g,layout,connect,state,online,hot,pressed,focus,details,false);
+   DrawConnection(g,layout,connect,state,online,hot,pressed,focus,details,false,selected!=null);
    var c=layout.SelectedCard;
    Color cardMuted=Palette.Light?Palette.Gray(70):Palette.Gray(205);
-   Label(g,"Выбранный сервер",new RectangleF(c.X+24,c.Y+16,c.Width-48,24),12,cardMuted);
+   Label(g,list.SelectionTitle,new RectangleF(c.X+24,c.Y+16,c.Width-48,24),12,cardMuted);
    if(selected!=null) {
     Flag(g,new RectangleF(c.X+24,c.Y+56,32,24),CountryFlags.Resolve(selected.Name,selected.Host));
     Label(g,ServerTitle(selected),new RectangleF(c.X+68,c.Y+44,c.Width-92,48),14,Text,false,false,true);
@@ -397,13 +364,13 @@ namespace Luna {
    }
    c=layout.ServersCard;
    Label(g,"Серверы",new RectangleF(c.X+24,c.Y+16,layout.Settings.X-c.X-36,32),22,Text);
-   Label(g,details.ProfileName+" · "+list.Items.Count,new RectangleF(c.X+24,c.Y+52,layout.Check.X-c.X-36,24),12,Muted);
+   Label(g,details.ProfileName+" · "+list.CountLabel,new RectangleF(c.X+24,c.Y+52,layout.Check.X-c.X-36,24),12,Muted);
    IconButton(g,layout.Settings,"settings",true,hot,pressed,focus==12);
    IconButton(g,layout.RefreshProfile,"refresh-profile",details.CanRefresh,hot,pressed,focus==16);
    IconButton(g,layout.Check,"check",check.Enabled,hot,pressed,focus==2);
    if(check.Text=="Остановить" || check.Text.StartsWith("Стоп")) { Fill(g,layout.Check,Palette.Hover,10); Icon(g,layout.Check,"stop",Text); }
    Button(g,layout.Add,add,"add",hot,pressed,focus,false);
-   DrawServerHeaders(g,layout);
+   DrawBrowserBar(g,layout,list,hot,focus);
    DrawServerRows(g,layout,list);
    DrawSessionFooter(g,layout,details);
    if(details.Dropdown) {

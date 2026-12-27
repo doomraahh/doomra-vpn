@@ -13,6 +13,9 @@ namespace Luna {
   static readonly Dictionary<string,string> names=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
   static readonly List<KeyValuePair<string,string>> aliases=new List<KeyValuePair<string,string>>();
   static readonly Dictionary<string,string> resolved=new Dictionary<string,string>();
+  static readonly Dictionary<string,string> searchNames=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+  static readonly Regex codeInName=new Regex(@"(?<![\p{L}\p{N}])[A-Z]{2}(?![\p{L}\p{N}])",RegexOptions.CultureInvariant);
+  static readonly Regex codeInHost=new Regex(@"(?<![\p{L}\p{N}])[a-z]{2}\d*(?![\p{L}\p{N}])",RegexOptions.CultureInvariant);
   static CountryFlags() {
    using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Doomra.Flags"))
    using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)) {
@@ -37,6 +40,11 @@ namespace Luna {
    };
    foreach(var code in Enumerable.Range(0,extra.GetLength(0))) foreach(string alias in extra[code,1].Split('|')) aliases.Add(new KeyValuePair<string,string>(alias,extra[code,0]));
    aliases.Sort((a,b)=>b.Key.Length.CompareTo(a.Key.Length));
+   foreach(var group in aliases.GroupBy(pair=>pair.Value))
+    searchNames[group.Key]=group.Key+" "+string.Join(" ",group.Select(pair=>pair.Key));
+  }
+  internal static string SearchNames(string code) {
+   string value; return searchNames.TryGetValue(code,out value)?value:code;
   }
   static bool Has(string text,string word,bool host) {
    return Regex.IsMatch(text,@"(?<![\p{L}\p{N}])"+Regex.Escape(word)+(host?@"\d*(?![\p{L}])":@"(?![\p{L}\p{N}])"),RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
@@ -51,9 +59,14 @@ namespace Luna {
      if(a>=0 && a<26 && b>=0 && b<26) { string code=""+(char)('A'+a)+(char)('A'+b); if(images.ContainsKey(code)) return code; }
     }
    }
-   foreach(var alias in aliases) if(Has(text,alias.Key,host)) return alias.Value;
-   foreach(string code in images.Keys.OrderBy(x=>x,StringComparer.Ordinal)) if(host?Has(text,code,true):Regex.IsMatch(original,@"(?<![\p{L}\p{N}])"+code+@"(?![\p{L}\p{N}])",RegexOptions.CultureInvariant)) return code;
-   return "";
+   foreach(var alias in aliases)
+    if(text.IndexOf(alias.Key,StringComparison.Ordinal)>=0 && Has(text,alias.Key,host)) return alias.Value;
+   string best="";
+   foreach(Match match in (host?codeInHost:codeInName).Matches(host?text:original)) {
+    string code=match.Value.Substring(0,2).ToUpperInvariant();
+    if(images.ContainsKey(code) && (best=="" || string.CompareOrdinal(code,best)<0)) best=code;
+   }
+   return best;
   }
   internal static string Resolve(string name,string host) {
    name=name??""; host=host??""; string key=name.Length.ToString(CultureInfo.InvariantCulture)+":"+name+host,code;

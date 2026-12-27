@@ -13,14 +13,14 @@ namespace Luna {
    test("Local preview requires revalidation after editing and commits only the reviewed subset",delegate {
     var context=System.Threading.SynchronizationContext.Current;
     try {
-    foreach(bool light in new[]{false,true}) {
-     bool original=Palette.Light;Palette.Light=light;
+    foreach(ThemeMode theme in new[]{ThemeMode.Dark,ThemeMode.Light,ThemeMode.Black}) {
+     var original=Palette.Theme;Palette.Theme=theme;
      try {using(var dialog=new LocalImportDialog("Local",false)) {
       var handle=dialog.Handle;assert(!dialog.CanImport);
       dialog.SetContent(Uri+"\n"+Uri+"\ninvalid-private-token");dialog.ValidateContent();assert(dialog.CanImport);
       dialog.SetContent(Uri+"\n");assert(!dialog.CanImport);dialog.Commit();assert(dialog.Result==null);
       dialog.ValidateContent();dialog.Commit();assert(dialog.Result.Servers.Count==1 && dialog.ProfileName=="Local");
-     }} finally {Palette.Light=original;}
+     }} finally {Palette.Theme=original;}
     }
     } finally {System.Threading.SynchronizationContext.SetSynchronizationContext(context);}
    });

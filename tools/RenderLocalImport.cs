@@ -7,7 +7,7 @@ namespace Luna {
   [STAThread] static int Main(string[] args) {
    if(args.Length<1) return 1;
    Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-   Palette.Light=Array.IndexOf(args,"--light")>=0;
+   Palette.Theme=Array.IndexOf(args,"--black")>=0?ThemeMode.Black:Array.IndexOf(args,"--light")>=0?ThemeMode.Light:ThemeMode.Dark;
    using(var dialog=new LocalImportDialog("Личный профиль",false)) {
     if(Array.IndexOf(args,"--small")>=0) dialog.Size=dialog.MinimumSize;
     dialog.SetContent("trojan://synthetic@example.invalid:443#Первый\r\ntrojan://synthetic@example.invalid:443#Повтор\r\nvless://11111111-1111-4111-8111-111111111111@node.invalid:443#Второй\r\ninvalid-example");

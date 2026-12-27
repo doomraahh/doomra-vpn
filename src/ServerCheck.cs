@@ -26,19 +26,20 @@ namespace Luna {
    var listener=new TcpListener(IPAddress.Loopback,0); listener.Start(); int port=((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
    XrayBridge bridge=null;
    var credentials=new NetworkCredential(Guid.NewGuid().ToString("N"),Guid.NewGuid().ToString("N"));
-   using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token))
-   using(var coreLock=new FileStream(corePath,FileMode.Open,FileAccess.Read,FileShare.Read))
+   using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)) {
+   timeout.CancelAfter(12000);
+   VerifiedCore verified;
+   try {verified=Configuration.OpenCore(corePath,timeout.Token);} catch(OperationCanceledException) {return null;}
+   using(var coreLock=verified)
    using(var process=new Process { StartInfo=Configuration.StartInfo(corePath,"run") }) {
-    Configuration.VerifyCore(corePath);
-    timeout.CancelAfter(12000);
     IDisposable job=null;
     try {
      if(XrayBridge.Required(server)) bridge=new XrayBridge(server,timeout.Token);
      string config=Build(server,port,bridge==null?null:bridge.Outbound,credentials);
-     Configuration.Check(corePath,config); timeout.Token.ThrowIfCancellationRequested();
+     Configuration.Check(coreLock,config,timeout.Token); timeout.Token.ThrowIfCancellationRequested();
      process.OutputDataReceived+=delegate { }; process.ErrorDataReceived+=delegate { };
      process.Start(); job=Native.GuardChild(process); process.BeginOutputReadLine(); process.BeginErrorReadLine();
-     using(var input=new StreamWriter(process.StandardInput.BaseStream,new UTF8Encoding(false))) input.Write(config);
+     await CoreProcess.WriteInput(process,config,timeout.Token,10000,"Передача конфигурации проверки превысила 10 с.");
      bool ready=false;
      for(int i=0;i<40 && !process.HasExited;i++) {
       timeout.Token.ThrowIfCancellationRequested();
@@ -60,9 +61,12 @@ namespace Luna {
      }
     } catch(OperationCanceledException) { return null; }
     finally {
-     try { if(!process.HasExited) { process.Kill(); process.WaitForExit(3000); } } catch {}
-     if(job!=null) job.Dispose(); if(bridge!=null) bridge.Dispose();
+     bool stopped=CoreProcess.Stop(process,job);
+     if(!stopped) coreLock.KeepLockedUntilExit(process);
+     if(bridge!=null) bridge.Dispose();
+     if(!stopped) throw new SafeException("Не удалось подтвердить остановку процесса проверки.");
     }
+   }
    }
   }
   static void ObserveFailure(Task task) { task.ContinueWith(t=> { var ignored=t.Exception; },TaskContinuationOptions.OnlyOnFaulted); }

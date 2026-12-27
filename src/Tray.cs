@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -9,13 +10,17 @@ using Microsoft.Win32;
 namespace Luna {
  internal sealed class VpnTrayRenderer : ToolStripRenderer {
   internal const int HeaderTextLeft=22,HeaderTextRight=10;
-  internal bool Light,Online;
+  internal ThemeMode Theme;
+  internal bool Online;
+  bool Light { get { return Theme==ThemeMode.Light; } }
+  bool Black { get { return Theme==ThemeMode.Black; } }
   internal ToolStripLabel Header;
-  Color Text { get { return Palette.Gray(Light?28:238); } }
-  Color Muted { get { return Palette.Gray(Light?88:167); } }
+  Color Text { get { return Palette.Gray(Black?255:Light?28:238); } }
+  Color Muted { get { return Palette.Gray(Black?179:Light?88:167); } }
   Color Border { get { return Palette.Gray(Light?192:66); } }
   protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
    var bounds=new Rectangle(Point.Empty,e.ToolStrip.Size);
+   if(Black) { e.Graphics.Clear(Palette.Gray(31)); return; }
    using(var background=new LinearGradientBrush(bounds,Palette.Gray(Light?245:32),Palette.Gray(Light?229:19),90))
     e.Graphics.FillRectangle(background,bounds);
    int size=e.ToolStrip.Font.Height*3;
@@ -34,6 +39,12 @@ namespace Luna {
   }
   protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
    using(var pen=new Pen(Border)) e.Graphics.DrawLine(pen,10,e.Item.Height/2,e.Item.Width-10,e.Item.Height/2);
+  }
+  protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
+   Dashboard.Icon(e.Graphics,e.ImageRectangle,"tick",Text);
+  }
+  protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
+   e.ArrowColor=Text; base.OnRenderArrow(e);
   }
   protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
    bool header=e.Item==Header;
@@ -94,7 +105,11 @@ namespace Luna {
    tray.DoubleClick+=delegate { ShowFromTray(); };
    if(atLogin && installed) Shown+=async delegate {
     Hide();
-    if(launchAtLogin && settings.ConnectAtLogin && storageReady && Selected()!=null) await Toggle();
+    if(launchAtLogin && settings.ConnectAtLogin && storageReady && Selected()!=null) {
+     if(settings.Network.NeedsSelection)
+      tray.ShowBalloonTip(6000,"VPN не подключён",settings.Network.SelectionHint+" в настройках VPN.",ToolTipIcon.Warning);
+     else await Toggle();
+    }
    };
   }
   ContextMenuStrip CreateTrayMenu() {
@@ -105,22 +120,57 @@ namespace Luna {
    var renderer=new VpnTrayRenderer { Header=status };
    menu.Renderer=renderer;
    menu.Items.Add(status);
+   var scope=new ToolStripLabel { Padding=new Padding(9,0,9,3),TextAlign=ContentAlignment.MiddleLeft };
+   menu.Items.Add(scope);
    menu.Items.Add(new ToolStripSeparator());
    menu.Items.Add("Открыть VPN",null,delegate { ShowFromTray(); });
    var connectItem=new ToolStripMenuItem("Подключить",null,async delegate { await Toggle(); });
    menu.Items.Add(connectItem);
+   var favorites=new ToolStripMenuItem("Избранное");
+   favorites.DropDown.Renderer=renderer;
+   menu.Items.Add(favorites);
    menu.Items.Add("Выход",null,delegate { exitRequested=true; Close(); });
    foreach(ToolStripItem item in menu.Items)
     if(item is ToolStripMenuItem) item.Padding=new Padding(9,3,12,3);
    menu.Opening+=delegate {
-    renderer.Light=settings.LightTheme; renderer.Online=headerOnline;
+    renderer.Theme=settings.Theme; renderer.Online=headerOnline;
     status.Text="VPN · "+Dashboard.ConnectionText(state,headerOnline);
-    connectItem.Text=connection==null?"Подключить":"Отключить"; connectItem.Enabled=connect.Enabled;
+    scope.Text=details.ProtectionText;
+    FillTrayFavorites(favorites);
+    connectItem.Text=connection==null?connect.Text:"Отключить"; connectItem.Enabled=connect.Enabled;
     var textSize=TextRenderer.MeasureText(status.Text,status.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
     status.Size=new Size(textSize.Width+VpnTrayRenderer.HeaderTextLeft+VpnTrayRenderer.HeaderTextRight,textSize.Height+8);
     menu.MinimumSize=new Size(status.Width+menu.Padding.Horizontal+2,0);
    };
    return menu;
+  }
+  internal void FillTrayFavorites(ToolStripMenuItem menu) {
+   while(menu.DropDownItems.Count>0) menu.DropDownItems[0].Dispose();
+   menu.Visible=servers.Favorites.Count!=0;
+   if(servers.Favorites.Count==0) return;
+   foreach(var favorite in settings.Servers.Where(servers.Favorites.Contains).Take(10)) {
+    var target=favorite;
+    var item=new ToolStripMenuItem(Dashboard.ServerTitle(target).Replace("&","&&")) {
+     Checked=target==Selected(),Enabled=servers.CanChoose && !dropdown,AutoToolTip=false
+    };
+    item.Click+=delegate { ChooseTrayFavorite(target); };
+    menu.DropDownItems.Add(item);
+   }
+   menu.DropDownItems.Add(new ToolStripSeparator());
+   menu.DropDownItems.Add("Все избранные",null,delegate {
+    if(closing || busy) return;
+    ShowFromTray(); HideSubscription(); if(details.SettingsPage) BackToMain();
+    servers.Query=""; servers.FavoritesOnly=true; servers.AvailableOnly=false;
+    RefreshRows(false); FocusAction("list",true);
+   });
+  }
+  internal void ChooseTrayFavorite(Server server) {
+   if(closing || busy || dropdown || !servers.CanChoose || !servers.Favorites.Contains(server) || !settings.Servers.Contains(server)) return;
+   if(!servers.Items.Contains(server)) {
+    EndSearch(); servers.Query=""; servers.FavoritesOnly=servers.AvailableOnly=false;
+    RefreshRows(false);
+   }
+   servers.Choose(servers.Items.IndexOf(server)); Invalidate();
   }
   void ShowFromTray() {
    if(closing) return;
