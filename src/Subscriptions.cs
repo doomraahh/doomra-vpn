@@ -202,7 +202,7 @@ namespace Luna {
    var request=new HttpRequestMessage(HttpMethod.Get,uri);
    request.Headers.UserAgent.ParseAdd(RequestAgent(format));
    if(!string.IsNullOrEmpty(deviceId)) {
-    Require(Regex.IsMatch(deviceId,@"^[a-zA-Z0-9=-]{10,64}$"),"Неверный формат ID установки (HWID).");
+    Require(Storage.ValidDeviceId(deviceId),"Неверный формат ID установки (HWID).");
     Require(uri.Scheme=="https","HWID передаётся только по HTTPS.");
     request.Headers.Add("x-hwid",deviceId); request.Headers.Add("x-device-os","Windows"); request.Headers.Add("x-device-model","doomra VPN");
    }
@@ -211,7 +211,9 @@ namespace Luna {
   internal static void ValidateResponseHeaders(HttpResponseMessage response) {
    IEnumerable<string> values;
    if(response.Headers.TryGetValues("x-hwid-max-devices-reached",out values) && values.Any(x=>x.Equals("true",StringComparison.OrdinalIgnoreCase))) throw new SafeException("Достигнут лимит устройств у провайдера. Удалите неиспользуемое устройство в личном кабинете или обратитесь в поддержку. HWID не будет автоматически меняться.");
-   if(response.Headers.TryGetValues("x-hwid-not-supported",out values) && values.Any(x=>x.Equals("true",StringComparison.OrdinalIgnoreCase))) throw new SafeException("Сервис требует ID устройства (HWID). Включите «Передавать ID установки (HWID)» и обновите подписку. Это может занять слот устройства у провайдера.");
+   if(response.Headers.TryGetValues("x-hwid-not-supported",out values) && values.Any(x=>x.Equals("true",StringComparison.OrdinalIgnoreCase))) throw new SafeException("Провайдер отклонил запрос из-за HWID. Проверьте настройку передачи ID в редакторе профиля и условия подписки. Клиент не меняет ID автоматически.");
+   if(response.StatusCode==HttpStatusCode.Unauthorized || response.StatusCode==HttpStatusCode.Forbidden)
+    throw new SafeException("Сервис подписки отклонил запрос (HTTP "+(int)response.StatusCode+"). Проверьте срок действия подписки и запросите актуальную ссылку у провайдера.");
   }
   internal static void ValidateDeviceRedirect(Uri original,Uri next,string deviceId) {
    if(!string.IsNullOrEmpty(deviceId) && !next.GetLeftPart(UriPartial.Authority).Equals(original.GetLeftPart(UriPartial.Authority),StringComparison.OrdinalIgnoreCase)) throw new SafeException("Редирект на другой адрес отклонён, чтобы не передавать HWID другому серверу.");
@@ -224,12 +226,26 @@ namespace Luna {
   }
   public static Task<string> Download(string address,string format) { return Download(address,format,""); }
   public static async Task<string> Download(string address,string format,string deviceId) { return (await DownloadDetails(address,format,deviceId)).Body; }
-  public static async Task<SubscriptionDownload> DownloadDetails(string address,string format,string deviceId) {
+  internal static SafeException DownloadError(Exception error) {
+   var web=(error is HttpRequestException?error.InnerException:error) as WebException;
+   if(web!=null) {
+    if(web.Status==WebExceptionStatus.NameResolutionFailure)
+     return new SafeException("DNS не определил адрес сервиса подписки. Проверьте ссылку и попробуйте другую сеть.");
+    if(web.Status==WebExceptionStatus.TrustFailure || web.Status==WebExceptionStatus.SecureChannelFailure)
+     return new SafeException("Не удалось установить соединение TLS с сервисом подписки. Проверьте дату и время Windows и уточните ссылку у провайдера.");
+   }
+   return new SafeException("Не удалось загрузить подписку. Проверьте HTTPS-ссылку и доступ к сети (тайм-аут 20 с).");
+  }
+  public static Task<SubscriptionDownload> DownloadDetails(string address,string format,string deviceId) {
+   return DownloadDetails(address,format,deviceId,CancellationToken.None);
+  }
+  internal static async Task<SubscriptionDownload> DownloadDetails(string address,string format,string deviceId,CancellationToken cancel) {
    Uri uri; if(!Uri.TryCreate(address,UriKind.Absolute,out uri) || uri.Scheme!="https" || uri.UserInfo!="" || uri.Fragment!="") throw new SafeException("Нужна HTTPS-ссылка без имени пользователя и фрагмента.");
    try {
-    using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+    using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancel))
     using(var handler=new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false, UseDefaultCredentials=false, AutomaticDecompression=DecompressionMethods.GZip|DecompressionMethods.Deflate })
     using(var client=new HttpClient(handler)) {
+     timeout.CancelAfter(TimeSpan.FromSeconds(20));
      // Providers often select the subscription representation by User-Agent.
      // Import only the server fields supported by this client.
      Uri originalUri=uri;
@@ -252,7 +268,7 @@ namespace Luna {
      }
      throw new SafeException("Слишком много перенаправлений.");
     }
-   } catch(SafeException) { throw; } catch { throw new SafeException("Не удалось загрузить подписку: проверьте HTTPS-ссылку и доступ к сети (тайм-аут 20 с)."); }
+   } catch(SafeException) { throw; } catch(Exception error) { throw DownloadError(error); }
   }
  }
 }

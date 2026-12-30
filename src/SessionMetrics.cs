@@ -65,16 +65,6 @@ namespace Luna {
   }
   internal string Elapsed { get { return string.Format(CultureInfo.InvariantCulture,"{0:00}:{1:00}:{2:00}",(int)Clock.Elapsed.TotalHours,Clock.Elapsed.Minutes,Clock.Elapsed.Seconds); } }
  }
- internal static class LogoMotion {
-  internal const double Duration=.8;
-  internal static double Angle(double seconds) { double t=Math.Max(0,Math.Min(1,seconds/Duration)); return 360*(t*t*t*(t*(t*6-15)+10)); }
-  internal static bool IsPending(string state) { return state=="CONNECTING" || state=="VERIFYING" || state=="SWITCHING" || state=="RETRYING"; }
-  internal static float ArcAngle(double seconds) { return (float)(((Math.Max(0,seconds-Duration)/1.8)%1)*360-90); }
-  internal static float SuccessOpacity(double seconds,double confirmedAt) {
-   double elapsed=seconds-Math.Max(Duration,confirmedAt);
-   return elapsed<0?0:(float)Math.Max(0,1-elapsed/.42);
-  }
- }
  internal static class MetricText {
   internal static string Expiry(SubscriptionInfo info) {
    if(info==null || !info.Expire.HasValue) return "Нет данных";
@@ -86,7 +76,7 @@ namespace Luna {
   internal static string Plan(SubscriptionInfo info) { return info==null || !info.Total.HasValue?"Лимит не указан":(info.Total==0?"Безлимит":"Лимит "+(info.Total.Value/1000000000d).ToString("0.##",Russian)+" ГБ"); }
   internal static string Updated(SubscriptionInfo info) {
    if(info==null || info.UpdatedAt<=0) return "Обновите подписку";
-   try { return "Обновлено "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddSeconds(info.UpdatedAt).ToLocalTime().ToString("dd.MM, HH:mm",Russian); } catch { return "Обновите подписку"; }
+   try { return "Обновлено "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddSeconds(info.UpdatedAt).ToLocalTime().ToString("dd.MM.yyyy HH:mm",Russian); } catch { return "Обновите подписку"; }
   }
   internal static string Usage(SubscriptionInfo info) {
    if(info==null || !info.Used.HasValue) return "Нет данных";
@@ -102,20 +92,30 @@ namespace Luna {
   internal static string Speed(double? received,double? sent) {
    return "↓ "+Rate(received)+"  ↑ "+Rate(sent)+" МБ/с";
   }
-  static string Rate(double? bytesPerSecond) {
+  internal static string Rate(double? bytesPerSecond) {
    return bytesPerSecond.HasValue?(bytesPerSecond.Value/1000000d).ToString("0.00",Russian):"—";
   }
  }
  internal sealed class ServerCheckResult {
+  static readonly TimeSpan FreshFor=TimeSpan.FromMinutes(15);
   internal readonly string Text;
   internal readonly DateTimeOffset? CheckedAt;
   internal readonly int? LatencyMilliseconds;
   internal ServerCheckResult(string text,DateTimeOffset? checkedAt=null,int? latencyMilliseconds=null) { Text=text; CheckedAt=checkedAt; LatencyMilliseconds=latencyMilliseconds; }
+  internal bool IsStale(DateTimeOffset now) {
+   return CheckedAt.HasValue && (CheckedAt.Value>now || now-CheckedAt.Value>=FreshFor);
+  }
+  internal string Description(DateTimeOffset now) {
+   if(!CheckedAt.HasValue) return Text;
+   // Older versions also stored a successful connection with no proxy timing.
+   string delay=LatencyMilliseconds.HasValue?". Задержка через локальный прокси "+LatencyLabel:"";
+   return Text+delay+". Проверено "+TimeLabel+(IsStale(now)?". Результат устарел":"");
+  }
   internal string LatencyLabel { get { return LatencyMilliseconds.HasValue?LatencyMilliseconds.Value.ToString(CultureInfo.InvariantCulture)+" мс":"—"; } }
   internal string TimeLabel { get { return CheckedAt.HasValue?CheckedAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm",CultureInfo.InvariantCulture):""; } }
   internal string CompactTimeLabel { get { return CheckedAt.HasValue?CheckedAt.Value.ToLocalTime().ToString("dd.MM · HH:mm",CultureInfo.InvariantCulture):""; } }
  }
- public sealed class SavedServerCheck {
+ public sealed partial class SavedServerCheck {
   public string Status;
   public long UnixSeconds;
   public int? LatencyMilliseconds;

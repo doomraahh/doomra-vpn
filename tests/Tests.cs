@@ -15,19 +15,29 @@ namespace Luna {
    XrayPreparationTests.Run(Test,Assert);
    BatchCheckTests.Run(Test,Assert);
    ConnectionReliabilityTests.Run(Test,Assert);
+   ConnectionHealthTests.Run(Test,Assert);
+   ConnectionEventsTests.Run(Test,Assert);
+   SessionDiagnosticsTests.Run(Test,Assert);
    CoreCheckReliabilityTests.Run(Test,Assert);
    SettingsWriterTests.Run(Test,Assert);
    Release71Tests.Run(Test,Assert);
    ServerBrowserTests.Run(Test,Assert);
    ThemeTests.Run(Test,Assert);
+   ProfilePickerTests.Run(Test,Assert);
+   WindowPanelTests.Run(Test,Assert);
    DiagnosticsTests.Run(Test,Assert);
    Test("REALITY rejection produces a secret-free connection category",delegate {
     var failure=new CoreFailure(); failure.Observe("[Error] REALITY: received real certificate (potential MITM or redirection), secret.invalid");
     Assert(CoreFailure.Category(failure.Status(1))=="ERROR_REALITY" && !failure.Status(1).Contains("secret"));
    });
    NetworkPolicyTests.Run(Test,Assert);
+   TunnelDnsTests.Run(Test,Assert);
    KillSwitchTests.Run(Test,Assert);
    NetworkSettingsTests.Run(Test,Assert);
+   Release98Tests.Run(Test,Assert);
+   Release99Tests.Run(Test,Assert);
+   Release100Tests.Run(Test,Assert);
+   Release103Tests.Run(Test,Assert);
    ProtocolTests.Run(Test,Assert);
    CompatibilityTests.Run(Test,Assert);
    TransportRoundtripTests.Run(Test,Assert);
@@ -117,13 +127,18 @@ namespace Luna {
     var list=new DashboardList { Selected=0 }; var action=new UiAction("Подключить") { Enabled=true };
     var server=new Server { Name="Netherlands",Host="example.com",Protocol="vless",Transport="tcp" };
     list.Items.Add(server);
-    foreach(ThemeMode theme in Enum.GetValues(typeof(ThemeMode))) foreach(float angle in new[]{0f,90f,137f,270f,360f}) {
-     var details=new DashboardDetails { Moving=true,Angle=angle,Theme=theme };
+    foreach(ThemeMode theme in Enum.GetValues(typeof(ThemeMode))) foreach(double time in new[]{0,.32,.72,1.42,87.6}) {
+     var start=default(TunnelFrame).Advance("CONNECTING",false,0);
+     var details=new DashboardDetails { Tunnel=start.Advance("CONNECTING",false,time),Theme=theme };
      using(var expected=new System.Drawing.Bitmap(900,640)) using(var actual=new System.Drawing.Bitmap(900,640)) {
       using(var g=System.Drawing.Graphics.FromImage(expected)) Dashboard.Draw(g,layout,list,action,action,action,"CONNECTING",false,"","",-1,false,details);
-      details.Angle=angle+30;
+      details.Tunnel=start.Advance("CONNECTING",false,time+.25);
       using(var g=System.Drawing.Graphics.FromImage(actual)) Dashboard.Draw(g,layout,list,action,action,action,"CONNECTING",false,"","",-1,false,details);
-      details.Angle=angle;
+      details.Tunnel=start.Advance("CONNECTING",false,time);
+      using(var g=System.Drawing.Graphics.FromImage(actual)) {
+       g.SetClip(new System.Drawing.Rectangle(0,0,900,52));
+       Dashboard.DrawWindowBar(g,layout,"CONNECTING",false,"","",-1,false,details,true);
+      }
       using(var g=System.Drawing.Graphics.FromImage(actual)) { g.SetClip(System.Drawing.RectangleF.Inflate(layout.ConnectCard,2,2)); Dashboard.DrawConnection(g,layout,action,"CONNECTING",false,"","",-1,details); }
       for(int y=0;y<640;y+=3) for(int x=0;x<900;x+=3) Assert(expected.GetPixel(x,y)==actual.GetPixel(x,y));
      }
@@ -409,11 +424,27 @@ namespace Luna {
     t.Sample("tun",6000010,1000020,8); Assert(t.ReceivedPerSecond==1000000 && t.SentPerSecond==0);
     t.Reset(); Assert(!t.ReceivedPerSecond.HasValue && !t.SentPerSecond.HasValue);
    });
-   Test("Dashboard logo completes a smooth full turn in 0.8 seconds", delegate {
-    Assert(LogoMotion.Angle(0)==0 && LogoMotion.Angle(.8)==360 && LogoMotion.Angle(1)==360);
-    Assert(Math.Abs(LogoMotion.Angle(.4)-180)<.001);
-    Assert(LogoMotion.Angle(.02)<LogoMotion.Angle(.4)-LogoMotion.Angle(.38));
-    Assert(LogoMotion.Angle(.5)<LogoMotion.Angle(.7));
+   Test("Fast connections acknowledge success immediately and finish the tunnel once",delegate {
+    var start=default(TunnelFrame).Advance("CONNECTING",false,100);
+    var early=start.Advance("CONNECTED",true,100.04);
+    Assert(early.Active && early.Confirmed && early.ExitTime<0);
+    var leaving=early.Advance("CONNECTED",true,101);
+    Assert(leaving.ExitTime>0 && leaving.SuccessSeconds>.9);
+    var done=leaving.Advance("CONNECTED",true,102);
+    Assert(!done.Active && !done.Advance("CONNECTED",true,103).Active);
+   });
+   Test("Verification reverses packets without restarting the tunnel or timing out",delegate {
+    var start=default(TunnelFrame).Advance("CONNECTING",false,40);
+    var waiting=start.Advance("VERIFYING",false,46);
+    Assert(waiting.Seconds==6 && waiting.ReturnSeconds==0 && waiting.Returning && !waiting.Confirmed);
+    var slow=waiting.Advance("VERIFYING",false,646);
+    Assert(slow.Active && slow.ReturnSeconds==600 && slow.ExitTime<0);
+    var retry=slow.Advance("RETRYING",false,647).Advance("CONNECTING",false,650);
+    Assert(!retry.Returning && retry.ReturnSeconds==601 && retry.Seconds==610);
+    var ok=retry.Advance("CONNECTED",true,651).Advance("CONNECTED",true,651.5);
+    Assert(ok.ExitTime==.5 && ok.Confirmed && !ok.Advance("CONNECTED",true,652.2).Active);
+    var switched=ok.Advance("SWITCHING",false,652);
+    Assert(switched.Active && !switched.Confirmed && switched.Seconds==0 && switched.ReturnSeconds==0);
    });
    Test("Dashboard probe queue is sequential and continues failed endpoints", delegate {
     var list=new System.Collections.Generic.List<Server> {new Server(),new Server(),new Server()};
@@ -449,7 +480,7 @@ namespace Luna {
      var other=Subscriptions.Parse("trojan://synthetic@elsewhere.example:443").Servers;
      ProfileStore.Upsert(settings,profile.Id,profile.Name,"",null,other);
      Assert(profile.Checks.Count==0);
-    } finally { if(System.IO.File.Exists(path)) System.IO.File.Delete(path); if(System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder); }
+    } finally { System.IO.File.Delete(Storage.Backup(path)); if(System.IO.File.Exists(path)) System.IO.File.Delete(path); if(System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder); }
    });
    Test("Dashboard subscription metadata survives serialization", delegate {
     var settings=new Settings { SubscriptionInfo=SubscriptionInfo.Parse("upload=100; download=200; total=1000; expire=1800000000") };
@@ -473,7 +504,7 @@ namespace Luna {
      Assert(form.Controls.Count==2);
      object[] keys={new System.Windows.Forms.Message(),System.Windows.Forms.Keys.Escape};
      form.GetType().GetMethod("ProcessCmdKey",flags).Invoke(form,keys);
-     Assert(form.Controls.Count==0 && form.AccessibilityObject.GetChildCount()==14);
+     Assert(form.Controls.Count==0 && form.AccessibilityObject.GetChildCount()==17);
     } } finally { System.Threading.SynchronizationContext.SetSynchronizationContext(previousContext); }
    });
    Test("Dashboard probe queue continues after a broken configuration", delegate {
@@ -562,12 +593,16 @@ namespace Luna {
     Assert(CountryFlags.Resolve("proxy","usa3.example.com")=="US");
     Assert(CountryFlags.Resolve("🇨🇦 Toronto","example.com")=="CA");
    });
-   Test("Connection animation keeps a waiting arc until success or a terminal state", delegate {
-    foreach(string state in new[]{"CONNECTING","VERIFYING","SWITCHING","RETRYING"}) Assert(LogoMotion.IsPending(state));
-    foreach(string state in new[]{"CONNECTED","STOPPING","STOPPED","BLOCKED","ERROR_NETWORK"}) Assert(!LogoMotion.IsPending(state));
-    Assert(LogoMotion.ArcAngle(LogoMotion.Duration)==-90 && LogoMotion.ArcAngle(LogoMotion.Duration+.9)>80);
-    Assert(LogoMotion.SuccessOpacity(.6,.5)==0 && LogoMotion.SuccessOpacity(.8,.5)==1);
-    Assert(LogoMotion.SuccessOpacity(2,2)==1 && LogoMotion.SuccessOpacity(2.2,2)>0 && LogoMotion.SuccessOpacity(2.5,2)==0);
+   Test("Tunnel stops without a success flash on cancellation, failure or blocked traffic",delegate {
+    foreach(string state in new[]{"CONNECTING","VERIFYING","SWITCHING","RETRYING"}) {
+     var running=default(TunnelFrame).Advance(state,false,1);
+     Assert(running.Active && !running.Confirmed);
+     foreach(string stopped in new[]{"CONNECTED","STOPPING","STOPPED","BLOCKED","ERROR_NETWORK"}) {
+      var end=running.Advance(stopped,false,2);
+      Assert(!end.Active && !end.Confirmed);
+      Assert(!running.Advance("CONNECTED",true,1.5).Advance(stopped,false,2).Active);
+     }
+    }
    });
    Test("Windows connection badge renders a green dot with transparent corners", delegate {
     using(var badge=ConnectionBadge.Create())
@@ -648,7 +683,7 @@ namespace Luna {
    Test("Installation ID is stable and accepted by provider format", delegate { var s=new Settings(); Storage.EnsureDeviceId(s); string first=s.DeviceId; Assert(System.Text.RegularExpressions.Regex.IsMatch(first,@"^[a-zA-Z0-9=-]{10,64}$")); Storage.EnsureDeviceId(s); Assert(s.DeviceId==first); });
    Test("HWID cannot follow a cross-origin redirect", delegate { var a=new Uri("https://example.com/sub"); Subscriptions.ValidateDeviceRedirect(a,new Uri("https://example.com/next"),"Luna-0123456789abcdef"); foreach(string target in new[]{"https://other.example/sub","https://example.com:8443/sub"}) { bool caught=false; try { Subscriptions.ValidateDeviceRedirect(a,new Uri(target),"Luna-0123456789abcdef"); } catch(SafeException) { caught=true; } Assert(caught); } });
    Test("Device limit response does not suggest rotating HWID", delegate { using(var r=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)) { r.Headers.Add("x-hwid-max-devices-reached","true"); bool caught=false; try { Subscriptions.ValidateResponseHeaders(r); } catch(SafeException e) { caught=true; Assert(e.Message.Contains("лимит устройств") && e.Message.Contains("не будет автоматически меняться")); } Assert(caught); } });
-   Test("Opt-in and installation ID survive encrypted settings reload", delegate { string folder=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")); string path=System.IO.Path.Combine(folder,"settings.dat"); var s=new Settings(); Storage.EnsureDeviceId(s); s.SendDeviceId=true; try { Storage.Save(path,s); var loaded=Storage.Load(path); Assert(loaded.SendDeviceId && loaded.DeviceId==s.DeviceId); Assert(!Encoding.UTF8.GetString(System.IO.File.ReadAllBytes(path)).Contains(s.DeviceId)); } finally { if(System.IO.File.Exists(path)) System.IO.File.Delete(path); if(System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder); } });
+   Test("Opt-in and installation ID survive encrypted settings reload", delegate { string folder=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")); string path=System.IO.Path.Combine(folder,"settings.dat"); var s=new Settings(); Storage.EnsureDeviceId(s); s.SendDeviceId=true; try { Storage.Save(path,s); var loaded=Storage.Load(path); Assert(loaded.SendDeviceId && loaded.DeviceId==s.DeviceId); Assert(!Encoding.UTF8.GetString(System.IO.File.ReadAllBytes(path)).Contains(s.DeviceId)); } finally { System.IO.File.Delete(Storage.Backup(path)); if(System.IO.File.Exists(path)) System.IO.File.Delete(path); if(System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder); } });
    Test("Provider instruction with spelling variant is rejected", delegate { var r=Subscriptions.Parse("vless://"+id+"@example.com:443?security=tls#"+Uri.EscapeDataString("↓Попробуйте установить рекомендованое из списка↓")); Assert(r.Servers.Count==0 && r.Errors.Count==1); });
    Test("Both provider instruction rows rejected in Base64 subscription", delegate { string a="vless://"+id+"@example.com:443?security=tls#"; var r=Subscriptions.Parse(Convert.ToBase64String(Encoding.UTF8.GetBytes(a+Uri.EscapeDataString("Приложение не поддерживается :(")+"\n"+a+Uri.EscapeDataString("↓Попробуйте установить рекомендованное из списка↓")))); Assert(r.Servers.Count==0 && r.Errors.Count==2); });
    Test("Happ compatibility request uses selectable known header", delegate { Assert(Subscriptions.RequestAgent("Happ").StartsWith("Happ/")); });
@@ -702,10 +737,10 @@ namespace Luna {
     ProfileStore.Switch(restored,first); Assert(restored.Servers[0].Password=="secret-one" && restored.DeviceId=="Luna-stable-profile-id");
     ProfileStore.Remove(restored,first); ProfileStore.Remove(restored,restored.ActiveProfile); Storage.Save(path,restored);
     var empty=Storage.Load(path); Assert(empty.Profiles.Count==0 && empty.Servers.Count==0 && empty.Subscription=="" && empty.DeviceId=="Luna-stable-profile-id");
-    System.IO.File.Delete(path); System.IO.Directory.Delete(folder);
+    System.IO.File.Delete(path); System.IO.File.Delete(Storage.Backup(path)); System.IO.Directory.Delete(folder);
    });
-   Test("Encrypted settings roundtrip and atomic overwrite", delegate { string folder=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")); string path=System.IO.Path.Combine(folder,"settings.dat"); var settings=new Settings { Subscription="https://example.com/secret-token", Servers=Subscriptions.Parse("trojan://secret@example.com:443").Servers }; Storage.Save(path,settings); Assert(!Encoding.UTF8.GetString(System.IO.File.ReadAllBytes(path)).Contains("secret")); Assert(Storage.Load(path).Servers[0].Password=="secret"); settings.Selected=7; Storage.Save(path,settings); Assert(Storage.Load(path).Selected==7); System.IO.File.Delete(path); System.IO.Directory.Delete(folder); });
-   Test("Damaged encrypted settings fail closed", delegate { string folder=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")); System.IO.Directory.CreateDirectory(folder); string path=System.IO.Path.Combine(folder,"settings.dat"); System.IO.File.WriteAllText(path,"corrupted"); bool caught=false; try { Storage.Load(path); } catch(SafeException) { caught=true; } Assert(caught); System.IO.File.Delete(path); System.IO.Directory.Delete(folder); });
+   Test("Encrypted settings roundtrip and atomic overwrite", delegate { string folder=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")); string path=System.IO.Path.Combine(folder,"settings.dat"); var settings=new Settings { Subscription="https://example.com/secret-token", Servers=Subscriptions.Parse("trojan://secret@example.com:443").Servers }; Storage.Save(path,settings); Assert(!Encoding.UTF8.GetString(System.IO.File.ReadAllBytes(path)).Contains("secret")); Assert(Storage.Load(path).Servers[0].Password=="secret"); settings.Selected=7; Storage.Save(path,settings); Assert(Storage.Load(path).Selected==7); System.IO.File.Delete(path); System.IO.File.Delete(Storage.Backup(path)); System.IO.Directory.Delete(folder); });
+   Test("Damaged encrypted settings fail closed", delegate { string folder=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")); System.IO.Directory.CreateDirectory(folder); string path=System.IO.Path.Combine(folder,"settings.dat"); System.IO.File.WriteAllText(path,"corrupted"); bool caught=false; try { Storage.Load(path); } catch(SafeException) { caught=true; } Assert(caught); System.IO.File.Delete(path); System.IO.File.Delete(Storage.Backup(path)); System.IO.Directory.Delete(folder); });
    Test("Missing core rejected", delegate { bool caught=false; try { Configuration.Check("missing-core.exe","{}"); } catch(SafeException) { caught=true; } Assert(caught); });
    Test("Tampered core rejected before execution", delegate { string path=System.IO.Path.Combine(Environment.CurrentDirectory,"test-output",Guid.NewGuid().ToString("N")+".exe"); System.IO.File.WriteAllText(path,"not an executable"); bool caught=false; try { Configuration.Check(path,"{}"); } catch(SafeException) { caught=true; } finally { System.IO.File.Delete(path); } Assert(caught); });
    Test("Reality config accepted by pinned core", delegate { var s=Subscriptions.Parse("vless://"+id+"@example.com:443?security=reality&sni=example.com&fp=chrome&pbk=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG&sid=abcd&type=tcp&flow=xtls-rprx-vision").Servers[0]; Configuration.Check(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"sing-box.exe"),Configuration.Build(s)); });

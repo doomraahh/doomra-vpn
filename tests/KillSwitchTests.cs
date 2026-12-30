@@ -6,6 +6,47 @@ namespace Luna {
  internal static class KillSwitchTests {
   const string Core=@"C:\doomra\sing-box.exe", App=@"C:\apps\protected.exe", Other=@"C:\apps\other.exe";
   internal static void Run(Action<string,Action> test,Action<bool> assert) {
+   test("Restart detects residual WFP protection read-only and refuses takeover until explicit recovery",delegate {
+    var api=new FakeWfp();
+    using(var previous=ArmNative(api)) previous.SetTunnelLuid(42);
+    var ids=api.Filters.Select(f=>f.Id).ToArray();int writes=api.Writes;
+    using(var inventory=new WfpKillSwitchStore(api)) {
+     assert(inventory.HasFilters() && api.Writes==writes);
+     assert(Fails(delegate { ArmNative(api); }) && ids.SequenceEqual(api.Filters.Select(f=>f.Id)));
+     api.ReadFailure=true; assert(Fails(delegate { inventory.HasFilters(); }) && api.Filters.Count==ids.Length);
+     api.ReadFailure=false; inventory.Remove(true);
+     assert(!inventory.HasFilters() && api.RemovedObjects);
+    }
+   });
+   test("Applying split policy rolls back on WFP commit failure and publishes rules only after success",delegate {
+    var api=new FakeWfp();
+    using(var session=ArmNative(api)) {
+     var policy=new NetworkPolicy {Mode="include",KillSwitch=true,Applications=new List<string>{App}};
+     var ids=api.Filters.Select(f=>f.Id).ToArray(); api.FailCommit=true;
+     assert(Fails(delegate {session.PrepareSwitch(new[]{Core},policy);}));
+     assert(api.Filters.Select(f=>f.Id).SequenceEqual(ids) && !api.CurrentRules.Any(r=>r.Application==App));
+     api.FailCommit=false;session.PrepareSwitch(new[]{Core},policy);
+     policy.Applications.Clear();session.SetTunnelLuid(29);
+     assert(api.CurrentRules.Count(r=>r.Application==App)==4 && api.CurrentRules.Count(r=>r.Interface==29)==4);
+    }
+   });
+   test("One timeout preserves active WFP filters and only a committed tunnel loss records a block",delegate {
+    var api=new FakeWfp(); var events=new List<string>();
+    var health=new ConnectionRecovery(); health.BeginAttempt();
+    using(var session=ArmNative(api)) {
+     assert(!Worker.SetProtectedTunnel(session,99,events.Add));
+     int writes=api.Writes;
+     health.Sample(true,true,0);
+     assert(health.Sample(true,false,16000)=="CHECKING");
+     assert(!Worker.SetProtectedTunnel(session,99,events.Add));
+     assert(health.Connected && events.Count==0 && api.Writes==writes && session.HasTunnel);
+     assert(health.Sample(true,true,17100)=="CONNECTED");
+     assert(Worker.SetProtectedTunnel(session,0,events.Add) && health.CheckLink()=="CHECKING");
+     assert(!Worker.SetProtectedTunnel(session,0,events.Add) && !session.HasTunnel && !api.RemovedObjects);
+     assert(!Worker.SetProtectedTunnel(session,101,events.Add));
+     assert(health.Sample(true,true,27200)=="CONNECTED" && events.SequenceEqual(new[]{"KILL_SWITCH_BLOCK"}));
+    }
+   });
    test("Kill switch healthy integrity audits preserve actual filter IDs without write transactions",delegate {
     var api=new FakeWfp();
     using(var session=ArmNative(api)) {
@@ -156,6 +197,18 @@ namespace Luna {
     using(var session=KillSwitchSession.ArmWithStore(policy,new[]{Core},()=>store)) { assert(store.Rules.Count>0);session.SetTunnelLuid(99);session.SetTunnelLuid(0);assert(!store.Rules.Any(r=>r.Interface!=0)); }
     assert(store.Closed && !store.Removed && store.Rules.Count>0);
     store=new FakeStore();using(var session=KillSwitchSession.ArmWithStore(policy,new[]{Core},()=>store)) session.Release();assert(store.Removed);
+   });
+   test("Worker preserves Kill Switch when a check or bridge cannot confirm shutdown",delegate {
+    foreach(bool requested in new[]{false,true}) foreach(bool stopped in new[]{false,true})
+     foreach(string failure in new[]{"ERROR_STOP","ERROR_CONFIG",null}) {
+      var store=new FakeStore();bool unconfirmed=false;
+      using(var session=KillSwitchSession.ArmWithStore(new NetworkPolicy { KillSwitch=true },new[]{Core},()=>store)) {
+       try { Worker.FinishProtection(session,requested,stopped,failure); }
+       catch(CoreStopException) { unconfirmed=true; }
+      }
+      assert(store.Closed && store.Removed==(requested && stopped && failure!="ERROR_STOP"));
+      assert(unconfirmed==(requested && !stopped && failure!="ERROR_STOP"));
+     }
    });
    test("Kill switch failed policy update retains prior committed protection",delegate {
     var store=new FakeStore();using(var session=KillSwitchSession.ArmWithStore(new NetworkPolicy { KillSwitch=true },new[]{Core},()=>store)) {

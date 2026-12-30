@@ -79,6 +79,55 @@ namespace Luna {
      assert(list.Items.SequenceEqual(original) && s.Servers.SequenceEqual(original) && list.Selected==2);
     });
    });
+   test("Proxy measurements expire at fifteen minutes, including restored results and invalid future dates",delegate {
+    var time=DateTimeOffset.FromUnixTimeSeconds(1794000000);
+    var measurement=new SavedServerCheck { Status="Доступен",UnixSeconds=time.ToUnixTimeSeconds(),LatencyMilliseconds=42 }.Read();
+    assert(!measurement.IsStale(time.AddMinutes(15).AddTicks(-1)));
+    assert(measurement.IsStale(time.AddMinutes(15)) && measurement.IsStale(time.AddMinutes(-1)));
+    string label=measurement.Description(time.AddHours(1));
+    assert(label.Contains("через локальный прокси 42 мс") && label.Contains("устарел") && label.Contains(measurement.TimeLabel));
+    assert(!new ServerCheckResult("Проверка…").IsStale(time));
+    assert(!new ServerCheckResult("Доступен",time).Description(time).Contains("прокси"));
+   });
+   test("Aging reorders check-based views without switching the selected server or dropping old measurements",delegate {
+    WithForm((form,s,list)=> {
+     var a=s.Servers[0]; var b=s.Servers[1]; var c=s.Servers[2];
+     var now=DateTimeOffset.UtcNow;
+     list.Checks[a]=new ServerCheckResult("Доступен",now.AddMinutes(-5),89);
+     list.Checks[b]=new ServerCheckResult("Доступен",now.AddMinutes(-10),4);
+     foreach(var order in new[]{ServerOrder.Latency,ServerOrder.Availability}) {
+      list.Order=order; list.AvailableOnly=false; list.Rebuild(false);
+      assert(list.Items.SequenceEqual(new[]{b,a,c}));
+      list.Checks[b]=new ServerCheckResult("Доступен",now.AddMinutes(-16),4);
+      Set(form,"lastAgeRefresh",now.AddMinutes(-2)); Call(form,"RefreshCheckAges");
+      assert(list.Items.SequenceEqual(new[]{a,c,b}) && list.Current==b && list.Selected==2 && s.Selected==1);
+      assert(((string)Call(form,"CheckDescription",b)).Contains("устарел"));
+      list.AvailableOnly=true; list.Rebuild(false);
+      assert(list.Items.SequenceEqual(new[]{a,b}) && list.Checks[b].LatencyMilliseconds==4);
+      list.Checks[b]=new ServerCheckResult("Доступен",now.AddMinutes(-10),4);
+     }
+    });
+   });
+   test("A stale proxy latency uses a less prominent shade in both themes",delegate {
+    var s=Sample(); var list=new DashboardList();
+    list.Assign(s.Servers,new Dictionary<Server,ServerCheckResult>(),s.Selected,null,true);
+    var layout=new DashboardLayout(new Size(900,640));
+    var previous=Palette.Theme;
+    try {
+     foreach(ThemeMode theme in Enum.GetValues(typeof(ThemeMode))) {
+      var ink=new int[2];
+      for(int pass=0;pass<2;pass++) {
+       list.Checks[s.Servers[0]]=new ServerCheckResult("Доступен",DateTimeOffset.UtcNow.AddMinutes(-30*pass),123);
+       using(var image=new Bitmap(900,640)) using(var g=Graphics.FromImage(image)) {
+        Dashboard.DrawServerViewport(g,layout,list,theme);
+        for(int y=(int)layout.List.Top+4;y<(int)layout.List.Top+40;y++)
+         for(int x=(int)layout.List.Right-90;x<(int)layout.List.Right-15;x++) ink[pass]+=image.GetPixel(x,y).R;
+       }
+      }
+      assert(theme==ThemeMode.Light?ink[0]<ink[1]:ink[0]>ink[1]);
+     }
+    } finally { Palette.Theme=previous; }
+   });
    test("Clicking a row star never chooses it and the visible selection maps back to provider order",delegate {
     WithForm((form,s,list)=> {
      var l=(DashboardLayout)typeof(MainForm).GetProperty("LayoutNow",Hidden).GetValue(form,null);
@@ -129,7 +178,7 @@ namespace Luna {
     ProfileStore.Upsert(snap,null,"Other",Link,null,Subscriptions.Parse(One).Servers);
     assert(ProfileStore.Current(snap).Favorites.Count==0);
     ProfileStore.Switch(snap,first.Id);
-    var dir=Path.Combine(Environment.CurrentDirectory,"test-output","0.75","stars-"+Guid.NewGuid().ToString("N"));
+    var dir=Path.Combine(Environment.CurrentDirectory,"test-output","1.06","stars-"+Guid.NewGuid().ToString("N"));
     var path=Path.Combine(dir,"settings.dat");
     try {
      Storage.Save(path,snap); var loaded=Storage.Load(path);
@@ -138,7 +187,7 @@ namespace Luna {
      assert(ProfileStore.Current(loaded).Favorites.Single()==key && loaded.Selected==2);
      ProfileStore.Upsert(loaded,first.Id,"Demo",Link,null,Subscriptions.Parse(Two+"\n"+One.Replace("synthetic","other")).Servers);
      assert(ProfileStore.Current(loaded).Favorites.Count==0 && loaded.Selected==0);
-    } finally { if(File.Exists(path)) File.Delete(path); if(Directory.Exists(dir)) Directory.Delete(dir); }
+    } finally { File.Delete(Storage.Backup(path)); if(File.Exists(path)) File.Delete(path); if(Directory.Exists(dir)) Directory.Delete(dir); }
    });
    test("Refreshing a filtered subscription preserves the matching favorite and selected server independently",delegate {
     WithForm((form,s,list)=> {
@@ -147,6 +196,17 @@ namespace Luna {
      Pump(form.RefreshSubscription(s.ActiveProfile,"Test",Link,(u,f,i)=>Task.FromResult(new SubscriptionDownload { Body=Two+"\n"+One.Replace("Berlin","Hamburg") }),()=>false));
      assert(s.Selected==0 && list.Current==s.Servers[0] && list.Selected==-1 && list.FavoritesOnly && list.Query=="DE");
      assert(list.Items.Count==1 && list.Items[0]==s.Servers[1] && list.Items[0].Name.Contains("Hamburg"));
+    });
+   });
+   test("A completed background search can finish synchronously before control returns to the UI",delegate {
+    WithForm((form,s,list)=> {
+     var index=DashboardList.BuildIndex(s.Servers,CancellationToken.None);
+     var work=form.PrepareIndexAsync((input,token)=>Task.FromResult(index));
+     assert(work.IsCompleted);
+     work.GetAwaiter().GetResult();
+     assert(!list.Indexing && Get(form,"indexing")==null && list.SearchIndex==index);
+     Key(form,Keys.Control|Keys.F); ((TextBox)Get(form,"searchInput")).Text="Helsinki";
+     assert(list.Items.Single()==s.Servers[2]);
     });
    });
    test("A pending background search cannot replace the next profile or its restored stars",delegate {
@@ -162,12 +222,24 @@ namespace Luna {
      var timer=Stopwatch.StartNew();
      while(list.Indexing && timer.ElapsedMilliseconds<8000) { Application.DoEvents(); Thread.Sleep(1); }
      assert(!list.Indexing && list.Items.Count==1 && list.Items[0]==bulk[599]);
-     Call(form,"FillServers"); Key(form,Keys.Control|Keys.F);
-     var pending=(CancellationTokenSource)Get(form,"indexing");
+     // Keep the old result pending regardless of CPU speed or a warm country cache.
+     var oldIndex=list.SearchIndex;
+     Call(form,"FillServers");
+     var delayed=new TaskCompletionSource<Dictionary<Server,string>>();
+     CancellationToken pending=CancellationToken.None;
+     var work=form.PrepareIndexAsync((input,token)=> {
+      pending=token;
+      return delayed.Task;
+     });
+     Key(form,Keys.Control|Keys.F);
+     assert(list.Indexing && !work.IsCompleted && pending.CanBeCanceled && !pending.IsCancellationRequested);
      ProfileStore.Switch(s,first); Call(form,"FillServers");
      Key(form,Keys.Control|Keys.F); ((TextBox)Get(form,"searchInput")).Text="Helsinki";
-     Application.DoEvents();
-     assert(pending!=null && pending.IsCancellationRequested && list.SearchIndex.Count==3);
+     assert(pending.IsCancellationRequested && list.SearchIndex.Count==3);
+     var currentIndex=list.SearchIndex;
+     delayed.SetResult(oldIndex);
+     Pump(work);
+     assert(!list.Indexing && list.SearchIndex==currentIndex && list.Query=="Helsinki");
      assert(list.Favorites.Single()==favorite && list.Items.Single()==favorite && list.Current==s.Servers[1]);
     });
    });

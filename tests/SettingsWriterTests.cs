@@ -123,7 +123,7 @@ namespace Luna {
      assert(Flush(writer).GetAwaiter().GetResult() && Storage.Load(path).LightTheme);
      assert(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(path)).Contains(settings.DeviceId));
      assert(Directory.GetFiles(folder,"*.tmp").Length==0);
-    } finally { if(File.Exists(path)) File.Delete(path); if(Directory.Exists(folder)) Directory.Delete(folder); }
+    } finally { File.Delete(Storage.Backup(path)); if(File.Exists(path)) File.Delete(path); if(Directory.Exists(folder)) Directory.Delete(folder); }
    });
    test("Failed background serialization preserves the previous protected file and can recover",delegate {
     string folder=Path.Combine(Environment.CurrentDirectory,"test-output","storage-reliability","failure-"+Guid.NewGuid().ToString("N")); string path=Path.Combine(folder,"settings.dat");
@@ -134,7 +134,7 @@ namespace Luna {
      assert(!Queue(writer,oversized).GetAwaiter().GetResult());
      assert(Storage.Load(path).DeviceId=="Luna-stable-synthetic-id" && Directory.GetFiles(folder,"*.tmp").Length==0);
      original.LightTheme=true; assert(Queue(writer,Snapshot(original)).GetAwaiter().GetResult() && Storage.Load(path).LightTheme);
-    } finally { if(File.Exists(path)) File.Delete(path); if(Directory.Exists(folder)) Directory.Delete(folder); }
+    } finally { File.Delete(Storage.Backup(path)); if(File.Exists(path)) File.Delete(path); if(Directory.Exists(folder)) Directory.Delete(folder); }
    });
   }
  }

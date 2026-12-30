@@ -32,7 +32,7 @@ namespace Luna {
   internal static void Check(string config,CancellationToken token) {
    using(var core=OpenCore(token)) Check(core,config,token);
   }
-  static void Check(VerifiedCore core,string config,CancellationToken token) {
+  internal static void Check(VerifiedCore core,string config,CancellationToken token) {
    var info=StartInfo(core.Path); info.Arguments="run -test -format json -config stdin:";
    CoreProcess.Check(core,info,config,token,10000,"Проверка Xray превысила 10 с.","Xray отклонил конфигурацию. Параметры и ключи скрыты.");
   }
@@ -45,10 +45,18 @@ namespace Luna {
     if(prepare) {probe=new TcpListener(IPAddress.Loopback,0);probe.Start();HttpProbePort=((IPEndPoint)probe.LocalEndpoint).Port;}
    }finally {listener.Stop();if(probe!=null) probe.Stop();}
    try {
-    coreLock=OpenCore(token);
-    string config=XrayConfig.Build(server,Port,Username,Password);
-    if(HttpProbePort!=0) config=XrayConfig.WithHttpProbe(config,HttpProbePort,Username,Password);
-    Check(coreLock,config,token); token.ThrowIfCancellationRequested();
+    if(trace!=null) trace("XRAY_VERIFY_START");
+    coreLock=SessionFault.During("ERROR_XRAY_VERIFY",()=>OpenCore(token));
+    if(trace!=null) trace("XRAY_VERIFY_OK");
+    if(trace!=null) trace("XRAY_CONFIG_CHECK");
+    string config=SessionFault.During("ERROR_XRAY_CONFIG",delegate {
+     string value=XrayConfig.Build(server,Port,Username,Password);
+     if(HttpProbePort!=0) value=XrayConfig.WithHttpProbe(value,HttpProbePort,Username,Password);
+     Check(coreLock,value,token);
+     return value;
+    });
+    if(trace!=null) trace("XRAY_CONFIG_READY");
+    token.ThrowIfCancellationRequested();
     Action<string> observe=line=> { failure.Observe(line); string code=DiagnosticEvents.FromCore(line); if(trace!=null && code!="") trace(code); };
     process=new Process {StartInfo=StartInfo(CorePath)}; process.OutputDataReceived+=(o,e)=>observe(e.Data); process.ErrorDataReceived+=(o,e)=>observe(e.Data);
     process.Start(); job=Native.GuardChild(process); process.BeginOutputReadLine(); process.BeginErrorReadLine();
@@ -82,7 +90,7 @@ namespace Luna {
   public void Dispose() {
    if(!CoreProcess.Stop(process,job)) {
     if(coreLock!=null) coreLock.KeepLockedUntilExit(process);
-    throw new SafeException("Не удалось подтвердить остановку моста Xray.");
+    throw new CoreStopException("Не удалось подтвердить остановку моста Xray.");
    }
    job=null;
    if(process!=null) {process.Dispose();process=null;}

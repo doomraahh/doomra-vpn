@@ -7,10 +7,103 @@ using System.Threading.Tasks;
 namespace Luna {
  internal static class ConnectionReliabilityTests {
   internal static void Run(Action<string,Action> test,Action<bool> assert) {
+   test("Three timeouts from a healthy tunnel trigger recovery in a scheduled 16 seconds",delegate {
+    var session=new ConnectionRecovery(true);session.BeginAttempt();session.TunnelReady(600);
+    session.Sample(true,true,1000);
+    long first=session.NextProbeAt(600,1000,true),start=first;
+    assert(first==11000);
+    foreach(int expected in new[]{6000,4000,4000}) {
+     assert(session.Connected && !session.ShouldRestart && session.ProbeBudget(start)==expected);
+     long end=start+expected;
+     session.Sample(true,false,end);
+     if(session.ShouldRestart) assert(end-first==16000);
+     start=session.NextProbeAt(start,end,true);
+    }
+    assert(session.ShouldRestart && !session.Connected);
+   });
+   test("Short outages preserve the session and a successful recheck restores the normal schedule",delegate {
+    var session=new ConnectionRecovery(); session.BeginAttempt(); session.Sample(true,true,0);
+    session.Sample(true,false,10001);
+    assert(session.Connected && session.NextProbeAt(10000,10001,true)==14000);
+    session.Sample(true,false,18000);
+    assert(session.Connected && session.NextProbeAt(14000,18000,true)==19000);
+    session.Sample(true,true,19651);
+    assert(session.Connected && !session.ShouldRestart && session.NextProbeAt(19000,19651,true)==29651);
+    assert(session.ProbeBudget(29651)==6000);
+    session.Sample(true,false,35651);assert(session.Connected && !session.ShouldRestart);
+    session.Sample(false,false,36651);assert(!session.Connected && session.NextProbeAt(36651,36651,false)==37151);
+   });
+   test("A Hysteria2 reconnect accepts the logged 11 second handshake and bounds the next stalled restart",delegate {
+    var session=new ConnectionRecovery(true);int delay;
+    session.BeginAttempt();session.TunnelReady(640);session.Sample(true,true,1200);
+    for(int i=0;i<2;i++) {
+     session.Sample(true,false,100000);session.Sample(true,false,105000);session.Sample(true,false,110000);
+     assert(session.ShouldRestart && session.TryRetry("ERROR_NETWORK",out delay));
+     session.BeginAttempt();session.TunnelReady(650);
+     assert(session.StartupDeadline==16650);session.Sample(true,false,3650);session.Sample(true,false,7650);
+     if(i==0) {
+      session.Sample(true,true,650+11181);
+      assert(session.Connected && !session.ShouldRestart && session.StartupDeadline==long.MaxValue);
+      session.Sample(true,true,80000);
+     }
+    }
+    assert(session.ProbeBudget(16350)==300 && session.ProbeBudget(16650)==0);
+    session.Sample(true,false,16650);
+    assert(session.ShouldRestart && session.TryRetry("ERROR_NETWORK",out delay));
+    session.BeginAttempt();session.TunnelReady(650);
+    assert(session.StartupDeadline==long.MaxValue);
+    session.Sample(true,false,11000);session.Sample(true,false,24000);session.Sample(true,false,39000);
+    assert(!session.ShouldRestart);session.Sample(true,false,40000);assert(session.ShouldRestart);
+   });
+   test("DNS failure, an expired deadline and pending OS requests have distinct safe diagnostics",delegate {
+    using(var handler=new DnsFailureHandler()) using(var client=new HttpClient(handler)) {
+     var result=ConnectionProbe.Check(client,false,CancellationToken.None,2000).GetAwaiter().GetResult();
+     assert(!result.Latency.HasValue && result.Code=="PROBE_DNS");
+    }
+    using(var handler=new UncancellableProbeHandler()) using(var client=new HttpClient(handler)) {
+     try {
+      var timeout=ConnectionProbe.Check(client,true,CancellationToken.None,700).GetAwaiter().GetResult();
+      var pending=ConnectionProbe.Check(client,true,CancellationToken.None,700).GetAwaiter().GetResult();
+      assert(timeout.Code=="PROBE_TIMEOUT" && pending.Code=="PROBE_PENDING" && handler.Requests==2);
+     } finally {handler.Release.TrySetResult(true);}
+    }
+    var log=new Diagnostics();var events=new AttemptDiagnostics(1,frame=>log.Add(ConnectionEvent.Parse(frame).Diagnostic));
+    foreach(string code in new[]{"PROBE_DNS","PROBE_TIMEOUT","PROBE_PENDING"}) events.Emit(code);
+    var rows=DiagnosticsPresentation.Read(log.Report());
+    assert(rows.Count==3 && rows.TrueForAll(row=>row.Failure) && !log.Report().Contains("secret.invalid"));
+   });
+   test("Skipped Windows lookups never exhaust the failure count and cannot stall recovery indefinitely",delegate {
+    var session=new ConnectionRecovery(true);
+    session.BeginAttempt();session.Sample(true,true,0);session.Sample(true,false,16000);
+    foreach(int elapsed in new[]{17000,21000,25000}) {
+     session.Sample(true,false,elapsed,true);assert(session.Connected && !session.ShouldRestart);
+    }
+    session.Sample(true,true,25500);
+    assert(session.Connected && session.ProbeBudget(35500)==6000);
+    session.Sample(true,false,41500);session.Sample(true,false,51500,true);
+    assert(session.ShouldRestart && !session.Connected);
+   });
+   test("Only unverified Hysteria2 retries rotate bootstrap and a working resolver survives a later disconnect",delegate {
+    int delay;
+    foreach(bool hysteria in new[]{true,false}) {
+     var session=new ConnectionRecovery(hysteria);session.BeginAttempt();
+     assert(!session.AlternateBootstrap && session.TryRetry("ERROR_NETWORK",out delay));
+     assert(session.AlternateBootstrap==hysteria);
+     session.BeginAttempt();session.Sample(true,true,11000);session.Sample(true,true,72000);
+     assert(session.TryRetry("ERROR_NETWORK",out delay) && session.AlternateBootstrap==hysteria);
+     session.BeginAttempt();assert(session.TryRetry("ERROR_DNS",out delay) && !session.AlternateBootstrap);
+    }
+   });
    test("A fresh probe cannot wait again on cancelled unfinished DNS requests",delegate {
     using(var handler=new UncancellableProbeHandler()) using(var client=new HttpClient(handler)) {
      try {
-      using(var stop=new CancellationTokenSource(350)) assert(!Worker.Probe(client,true,stop.Token).GetAwaiter().GetResult());
+     using(var stop=new CancellationTokenSource()) {
+      var first=Worker.Probe(client,true,stop.Token);
+      // Reuse is only testable once both uncancellable endpoint requests exist.
+      assert(SpinWait.SpinUntil(()=>Volatile.Read(ref handler.Requests)==2,2500));
+      stop.Cancel();
+      assert(!first.GetAwaiter().GetResult());
+     }
       int count=handler.Requests;var watch=Stopwatch.StartNew();
       assert(!Worker.Probe(client,true,CancellationToken.None).GetAwaiter().GetResult());
       Console.WriteLine("  cancelled DNS reuse elapsed="+watch.ElapsedMilliseconds+"ms");
@@ -143,6 +236,11 @@ namespace Luna {
      var watch=Stopwatch.StartNew(); assert(!Worker.Probe(client,true,stop.Token).GetAwaiter().GetResult()); assert(watch.ElapsedMilliseconds<1500);
     }
    });
+  }
+  sealed class DnsFailureHandler : HttpMessageHandler {
+   protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message,CancellationToken token) {
+    throw new HttpRequestException("secret.invalid",new WebException("secret.invalid",WebExceptionStatus.NameResolutionFailure));
+   }
   }
   sealed class ProbeHandler : HttpMessageHandler {
    internal bool BackupUsed,Stall;

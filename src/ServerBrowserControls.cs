@@ -12,8 +12,21 @@ namespace Luna {
   CancellationTokenSource indexing;
   ContextMenuStrip sortMenu;
   Server pressedStar;
+  DateTimeOffset lastAgeRefresh=DateTimeOffset.UtcNow;
+
+  void RefreshCheckAges() {
+   if(busy || dragging || pressedStar!=null || checks.Count==0) return;
+   var now=DateTimeOffset.UtcNow;
+   var previous=lastAgeRefresh;
+   if(now>=previous && (now-previous).TotalSeconds<10) return;
+   lastAgeRefresh=now;
+   if(!checks.Values.Any(r=>r.IsStale(previous)!=r.IsStale(now))) return;
+   if(servers.Order==ServerOrder.Availability || servers.Order==ServerOrder.Latency) RefreshRows(true);
+   else Invalidate(ServerPaintBounds);
+  }
 
   void BindBrowser(bool reset,List<Server> favorites) {
+   speedServer=null;speedMessage="";historyFirst=historySecond=-1;
    EndSearch();
    if(indexing!=null) { indexing.Cancel(); indexing=null; }
    servers.Viewport=(int)LayoutNow.List.Height;
@@ -21,12 +34,16 @@ namespace Luna {
    if(servers.Query.Trim().Length>0) PrepareIndex();
   }
   async void PrepareIndex() {
+   await PrepareIndexAsync((input,token)=>input.Length<100?
+    Task.FromResult(DashboardList.BuildIndex(input,token)):
+    Task.Run(()=>DashboardList.BuildIndex(input,token)));
+  }
+  internal async Task PrepareIndexAsync(Func<Server[],CancellationToken,Task<Dictionary<Server,string>>> build) {
    if(servers.SearchIndex!=null || indexing!=null || closing) return;
    var input=settings.Servers.ToArray();
    var pending=new CancellationTokenSource(); indexing=pending; servers.Indexing=true;
    try {
-    var index=input.Length<100?DashboardList.BuildIndex(input,pending.Token):
-     await Task.Run(()=>DashboardList.BuildIndex(input,pending.Token));
+    var index=await build(input,pending.Token);
     if(indexing!=pending || closing || IsDisposed) return;
     servers.SearchIndex=index;
     RefreshRows(false);
@@ -87,8 +104,7 @@ namespace Luna {
   }
   void OpenSortMenu() {
    if(sortMenu!=null) sortMenu.Dispose();
-   sortMenu=new ContextMenuStrip { ShowImageMargin=false,ShowCheckMargin=true,BackColor=Palette.Surface,
-    ForeColor=Palette.Text,Renderer=new VpnTrayRenderer { Theme=settings.Theme } };
+   sortMenu=NewMenu(true);
    for(int i=0;i<DashboardList.OrderLabels.Length;i++) {
     var order=(ServerOrder)i;
     var item=new ToolStripMenuItem(DashboardList.OrderLabels[i]) { Checked=servers.Order==order };
@@ -105,6 +121,10 @@ namespace Luna {
   bool BrowserKey(Keys data) {
    if(dropdown || details.SettingsPage || closing) return false;
    if(data==(Keys.Control|Keys.F)) { BeginSearch(); return true; }
+   if((data==Keys.Apps || data==(Keys.Shift|Keys.F10)) && (focus==3 || focus==2)) {
+    if(check.Enabled) OpenCheckMenu(focus==3 && servers.CursorRow>=0 && servers.CursorRow<servers.Items.Count?servers.Items[servers.CursorRow]:Selected(),null);
+    return true;
+   }
    if((data&(Keys.Control|Keys.Alt))!=0) return false;
    var key=data&Keys.KeyCode;
    if(searchInput!=null) {

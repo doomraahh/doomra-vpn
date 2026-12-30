@@ -12,7 +12,8 @@ namespace Luna {
    string code="ERROR_CORE";
    if(text.Contains("access is denied") || text.Contains("permission denied") || text.Contains("requires elevation")) code="ERROR_PERMISSION";
    else if(text.Contains("address already in use") || text.Contains("only one usage")) code="ERROR_BIND";
-   else if(text.Contains("tun") || text.Contains("wfp") || text.Contains("wintun")) code="ERROR_TUN";
+   else if(text.Contains("wfp")) code="ERROR_WFP";
+   else if(text.Contains("tun")) code="ERROR_TUN";
    else if(text.Contains("resolve") || text.Contains("lookup") || text.Contains("dns")) code="ERROR_DNS";
    else if(text.Contains("certificate") || text.Contains("tls") && text.Contains("handshake")) code="ERROR_TLS";
    else if(text.Contains("invalid") || text.Contains("decode config") || text.Contains("initialize outbound")) code="ERROR_CONFIG";
@@ -22,7 +23,8 @@ namespace Luna {
   internal static string Category(string status) {
    string[] parts=status.Split(':'); int number;
    if(parts.Length>2 || (parts.Length==2 && !int.TryParse(parts[1],out number))) return "ERROR_WORKER";
-   return new[]{"CONNECTING","SWITCHING","VERIFYING","CONNECTED","RETRYING","BLOCKED","STOPPED","ERROR_CORE","ERROR_CONFIG","ERROR_REALITY","ERROR_AUTH","ERROR_TLS","ERROR_NETWORK","ERROR_WORKER","ERROR_TUN","ERROR_PERMISSION","ERROR_BIND","ERROR_DNS","ERROR_STOP"}.Contains(parts[0])?parts[0]:"ERROR_WORKER";
+   return new[]{"CONNECTING","SWITCHING","VERIFYING","CONNECTED","POLICY_ON","POLICY_OFF","WAITING_NETWORK","CHECKING","RETRYING","BLOCKED","STOPPED","ERROR_CORE","ERROR_CONFIG","ERROR_REALITY","ERROR_AUTH","ERROR_TLS","ERROR_NETWORK","ERROR_WORKER","ERROR_TUN","ERROR_PERMISSION","ERROR_BIND","ERROR_DNS","ERROR_STOP",
+    "ERROR_SERVICE","ERROR_WFP","ERROR_SING_VERIFY","ERROR_XRAY_VERIFY","ERROR_SING_START","ERROR_XRAY_START","ERROR_XRAY_CONFIG"}.Contains(parts[0])?parts[0]:"ERROR_WORKER";
   }
   internal static string ExitSuffix(string status) { string[] p=status.Split(':'); int n; return p.Length==2 && int.TryParse(p[1],out n)?" Код выхода: "+n+".":""; }
  }

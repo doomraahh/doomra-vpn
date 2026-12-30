@@ -82,7 +82,7 @@ namespace Luna {
     using(var key=Registry.LocalMachine.OpenSubKey(RegistryPath))
      if(key==null || key.GetValue("Owner")==null) return 0;
     var owner=ReadOwner();
-    KillSwitchSession.RecoverOwned(owner.Value);
+    Worker.RecoverIdle(owner.Value);
     LoginStartup.RemoveFor(owner.Value);
     return 0;
    } catch { return 1; }
@@ -144,7 +144,11 @@ namespace Luna {
     if(ui.SessionId==0 || !string.Equals(ui.MainModule.FileName,Assembly.GetExecutingAssembly().Location,StringComparison.OrdinalIgnoreCase))
      throw new UnauthorizedAccessException();
    }
-   if(request=="RECOVER") { KillSwitchSession.RecoverOwned(owner.Value); Wire.Send(pipe,"OK"); return; }
+   if(request=="STATUS") {
+    using(var store=new WfpKillSwitchStore(owner.Value)) Wire.Send(pipe,store.HasFilters()?"PROTECTED":"CLEAR");
+    return;
+   }
+   if(request=="RECOVER") { Worker.RecoverIdle(owner.Value); Wire.Send(pipe,"OK"); return; }
    if(!IsSessionPipe(request)) throw new InvalidOperationException();
    var path=Assembly.GetExecutingAssembly().Location;
    Process child;
@@ -175,7 +179,7 @@ namespace Luna {
     try { if(worker!=null && !worker.HasExited) worker.Kill(); } catch {}
    }
    if(thread!=null && !thread.Join(15000)) throw new InvalidOperationException("VPN worker did not stop.");
-   if(owner!=null) KillSwitchSession.RecoverOwned(owner.Value);
+   // Stopping SCM or shutting Windows down is not a request to release WFP.
   }
   protected override void OnShutdown() { OnStop(); }
 
@@ -193,6 +197,15 @@ namespace Luna {
   }
   internal static NamedPipeClientStream CreateClient(string name) {
    return new NamedPipeClientStream(".",name,PipeAccessRights.ReadWrite,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification,HandleInheritability.None);
+  }
+  internal static bool HasProtection(bool installed) {
+   if(!installed) using(var store=new WfpKillSwitchStore()) return store.HasFilters();
+   using(var pipe=Connect()) {
+    Wire.Send(pipe,"STATUS");
+    var read=Task.Run(()=>Wire.Read(pipe));
+    if(!read.Wait(5000) || (read.Result!="CLEAR" && read.Result!="PROTECTED")) throw new IOException();
+    return read.Result=="PROTECTED";
+   }
   }
   internal static int Recover() {
    using(var pipe=Connect()) {

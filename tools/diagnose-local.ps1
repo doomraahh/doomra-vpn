@@ -1,14 +1,14 @@
 # Run with Windows PowerShell 5.1. Reads protected settings locally; prints no URL,
 # server address, UUID, key, password, or unfiltered server name.
 # Default: no HTTP. -Fetch reads only HTTP response metadata and sends no HWID.
-param([switch]$Fetch,[switch]$InspectContent,[string]$ClientDirectory='dist-v0.75')
+param([switch]$Fetch,[switch]$InspectContent,[string]$ClientDirectory='dist-v1.06')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 [void][Reflection.Assembly]::LoadFrom((Join-Path (Join-Path $root $ClientDirectory) 'doomraVPN.exe'))
 try {
     $path=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'LunaVPN/settings.dat'
     $settings=[Luna.Storage]::Load($path)
-    $format=if($settings.SubscriptionFormat -in @('Happ','v2rayN','Luna')){$settings.SubscriptionFormat}else{'unknown'}
+    $format='Happ'
     Write-Output ('Selected request profile: '+$format)
     Write-Output ('Saved server count: '+$settings.Servers.Count)
     foreach($server in $settings.Servers) {
@@ -16,7 +16,8 @@ try {
         Write-Output ('Known instruction words only: '+($words -join ' | '))
     }
     if($InspectContent) {
-        if(!$settings.SendDeviceId -or [string]::IsNullOrEmpty($settings.DeviceId)){throw 'Existing opt-in ID required'}
+        $active=$settings.Profiles | Where-Object { $_.Id -eq $settings.ActiveProfile } | Select-Object -First 1
+        if($active.SendDeviceId -ne $true -or [string]::IsNullOrEmpty($settings.DeviceId)){throw 'Existing opt-in ID required'}
         [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
         $content=[Luna.Subscriptions]::Download($settings.Subscription,$format,$settings.DeviceId).GetAwaiter().GetResult()
         Write-Output ('Response characters: '+$content.Length)

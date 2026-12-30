@@ -13,9 +13,10 @@ namespace Luna {
  // crashes, not an administrator disabling BFE or rebooting without our own service.
  public sealed class KillSwitchSession : IDisposable {
   readonly IKillSwitchStore store;
-  readonly NetworkPolicy policy;
+  NetworkPolicy policy;
   string[] cores;
   ulong tunnelLuid;
+  internal bool HasTunnel { get { return tunnelLuid!=0; } }
   bool disposed, released;
   KillSwitchSession(NetworkPolicy p,string[] c,IKillSwitchStore s) { policy=p;cores=c;store=s; }
   public static KillSwitchSession Arm(NetworkPolicy policy,params string[] trustedCorePaths) {
@@ -39,12 +40,17 @@ namespace Luna {
    store.Replace(KillSwitchPlan.Build(policy,cores,luid),false);
    tunnelLuid=luid;
   }
-  internal void PrepareSwitch(string[] paths) {
+  internal void PrepareSwitch(string[] paths) { PrepareSwitch(paths,policy); }
+  internal void PrepareSwitch(string[] paths,NetworkPolicy updated) {
+   var nextPolicy=updated.Snapshot();
+   nextPolicy.RequireSelection();
+   if(!nextPolicy.KillSwitch) throw new InvalidOperationException();
    Check();
    if(paths==null || paths.Length==0) throw new ArgumentException("Trusted core paths are required.");
    var next=paths.Select(NetworkPolicy.NormalizePath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-   if(tunnelLuid==0 && new HashSet<string>(cores,StringComparer.OrdinalIgnoreCase).SetEquals(next)) return;
-   store.Replace(KillSwitchPlan.Build(policy,next,0),false);
+   if(policy.SameRules(nextPolicy) && tunnelLuid==0 && new HashSet<string>(cores,StringComparer.OrdinalIgnoreCase).SetEquals(next)) return;
+   store.Replace(KillSwitchPlan.Build(nextPolicy,next,0),false);
+   policy=nextPolicy;
    cores=next;tunnelLuid=0;
   }
   // Schedule independently of tunnel observations, including while blocked.
@@ -130,8 +136,9 @@ namespace Luna {
     if(initial) backend.EnsureObjects();
     else if(!backend.ValidateObjects(true)) throw new InvalidOperationException("Kill switch metadata disappeared; explicit recovery is required.");
     var owned=backend.OwnedFilters();
+    if(initial && owned.Count!=0) throw new InvalidOperationException("Previous protection still active.");
     if(!initial) RequireOwner(owned);
-    foreach(var f in owned) { if(initial || f.Session==session) backend.Delete(f.Id); }
+    foreach(var f in owned) backend.Delete(f.Id);
     foreach(var rule in rules) nextIds.Add(backend.Add(rule,session));
     var installed=backend.OwnedFilters();
     if(nextIds.Count!=rules.Count || installed.Count!=rules.Count || installed.Any(f=>f.Session!=session || f.Disabled) || !nextIds.SetEquals(installed.Select(f=>f.Id))) throw new InvalidOperationException("WFP did not activate all kill switch filters.");
@@ -156,6 +163,11 @@ namespace Luna {
    // Shared v1 metadata cannot prove the owner after all own filters vanish.
    // Refuse recreation or takeover; explicit recovery/reconnect is required.
    if(!owned.Any(f=>f.Session==session) || owned.Any(f=>f.Session!=session)) throw new InvalidOperationException("Kill switch ownership changed or all filters disappeared; explicit recovery is required.");
+  }
+  internal bool HasFilters() {
+   bool present=false;
+   Transaction(delegate { present=backend.ValidateObjects(false) && backend.OwnedFilters().Count!=0; },true);
+   return present;
   }
   public void Remove(bool allSessions) {
    Transaction(delegate {
@@ -224,7 +236,9 @@ namespace Luna {
       for(int i=0;i<count;i++) {
        var f=(Filter)Marshal.PtrToStructure(Marshal.ReadIntPtr(entries,i*IntPtr.Size),typeof(Filter));
        if(f.Provider==IntPtr.Zero || (Guid)Marshal.PtrToStructure(f.Provider,typeof(Guid))!=provider || f.Sublayer!=sublayer) continue;
-       if(f.Data.Size!=16 || f.Data.Data==IntPtr.Zero) throw new InvalidOperationException("Unrecognized filter under owned provider; recovery stopped.");
+       if(f.Data.Size!=16 || f.Data.Data==IntPtr.Zero || (f.Flags&1)==0 || !Layers.Contains(f.Layer) ||
+          (f.Action.Type!=0x1002 && f.Action.Type!=0x1001) ||
+          Marshal.PtrToStringUni(f.Display.Name)!=(f.Action.Type==0x1002?"VPN exception":"VPN protection")) throw new InvalidOperationException("Unrecognized filter under owned provider; recovery stopped.");
        var bytes=new byte[16];Marshal.Copy(f.Data.Data,bytes,0,16);found.Add(new OwnedFilter { Id=f.Id,Session=new Guid(bytes),Disabled=(f.Flags&0x20)!=0 });
       }
      } finally { if(entries!=IntPtr.Zero) Native.FwpmFreeMemory0(ref entries); }

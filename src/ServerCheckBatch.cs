@@ -96,7 +96,7 @@ namespace Luna {
     if(!stopped) throw new CoreStopException("Не удалось подтвердить остановку общего ядра проверки.");
    }
   }
-  sealed class Session : IDisposable {
+  internal sealed class Session : IDisposable {
    internal readonly NetworkCredential Credentials=new NetworkCredential(Guid.NewGuid().ToString("N"),Guid.NewGuid().ToString("N"));
    internal readonly int[] Ports;
    Core sing,xray;

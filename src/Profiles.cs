@@ -7,6 +7,10 @@ namespace Luna {
   public string DirectUrl="";
   public bool LocalImport;
   internal string SourceUrl { get { return DirectUrl==""?Subscription:DirectUrl; } }
+  // Null occurs only in a legacy profile which shared the installation preference.
+  public bool? SendDeviceId;
+  public long WarnedExpiry;
+  public int WarnedDays;
   public SubscriptionInfo Info;
   public List<Server> Servers=new List<Server>();
   public Dictionary<string,SavedServerCheck> Checks=new Dictionary<string,SavedServerCheck>();
@@ -30,8 +34,11 @@ namespace Luna {
    if(settings.Profiles.Count>MaximumProfiles || settings.Profiles.Any(p=>p==null || p.Servers==null || p.Subscription==null || p.Id==null || !System.Text.RegularExpressions.Regex.IsMatch(p.Id,@"^[a-f0-9]{32}$")) || settings.Profiles.Select(p=>p.Id).Distinct().Count()!=settings.Profiles.Count || settings.Profiles.Sum(p=>(long)p.Servers.Count)>MaximumServers) throw new SafeException("Повреждён список профилей.");
    foreach(var profile in settings.Profiles) {
     profile.DirectUrl=profile.DirectUrl??"";
+    if(!profile.SendDeviceId.HasValue)
+     profile.SendDeviceId=profile.Subscription.Length!=0 && settings.SendDeviceId;
     profile.Name=CleanName(profile.Name);
     if(profile.Checks==null || profile.Checks.Count>MaximumServers) profile.Checks=new Dictionary<string,SavedServerCheck>();
+    foreach(var check in profile.Checks.Values) if(check!=null) check.Trim();
     if(profile.Favorites==null || profile.Favorites.Count>MaximumServers) profile.Favorites=new List<string>();
     else profile.Favorites=profile.Favorites.Where(k=>k!=null && k.Length==44).Distinct().ToList();
     var selected=profile.Selected>=0 && profile.Selected<profile.Servers.Count?profile.Servers[profile.Selected]:null;
@@ -62,6 +69,7 @@ namespace Luna {
   internal static void Remove(Settings settings,string id) {
    var target=settings.Profiles.FirstOrDefault(p=>p.Id==id); if(target==null) throw new SafeException("Профиль не найден.");
    Capture(settings); int index=settings.Profiles.IndexOf(target); bool active=settings.ActiveProfile==id;
+   if(settings.AppRules!=null) settings.AppRules.RemoveAll(rule=>rule!=null && rule.Profile==id);
    settings.Profiles.Remove(target); settings.ProfilesInitialized=true;
    if(settings.Profiles.Count==0) Clear(settings); else if(active) Apply(settings,settings.Profiles[Math.Min(index,settings.Profiles.Count-1)]);
   }
@@ -69,13 +77,13 @@ namespace Luna {
    string clean=CleanName(name); var profile=settings.Profiles.FirstOrDefault(p=>p.Id==id); if(profile==null) throw new SafeException("Профиль не найден.");
    profile.Name=clean;
   }
-  internal static bool Upsert(Settings settings,string id,string name,string url,SubscriptionInfo info,List<Server> servers,string directUrl="",bool localImport=false,Dictionary<Server,ServerCheckResult> restored=null,List<Server> restoredFavorites=null) {
+  internal static bool Upsert(Settings settings,string id,string name,string url,SubscriptionInfo info,List<Server> servers,string directUrl="",bool localImport=false,Dictionary<Server,ServerCheckResult> restored=null,List<Server> restoredFavorites=null,Dictionary<Server,SavedServerCheck> quality=null) {
    string clean=CleanName(name); Capture(settings);
    var profile=id==null?null:settings.Profiles.FirstOrDefault(p=>p.Id==id);
    if(id!=null && profile==null) throw new SafeException("Профиль не найден.");
    if(profile==null && settings.Profiles.Count>=MaximumProfiles) throw new SafeException("Можно добавить до 24 профилей.");
    if(servers==null || settings.Profiles.Where(p=>p!=profile).Sum(p=>(long)p.Servers.Count)+servers.Count>MaximumServers) throw new SafeException("Слишком много серверов во всех профилях.");
-   if(profile==null) { profile=new SubscriptionProfile(); settings.Profiles.Add(profile); }
+   if(profile==null) { profile=new SubscriptionProfile { SendDeviceId=false }; settings.Profiles.Add(profile); }
    // A list index is not an identity. A rename or reorder must not move a live tunnel.
    bool refresh=url.Length!=0 && profile.Subscription==url;
    int selected=refresh && profile.Servers.Count>0?-1:0;
@@ -95,11 +103,13 @@ namespace Luna {
      SavedServerCheck check;
      if(!profile.Checks.TryGetValue(key,out check) || check==null) continue;
      kept[key]=check;
+     if(quality!=null) quality[servers[i]]=check;
      if(restored!=null) { var result=check.Read(); if(result!=null) restored[servers[i]]=result; }
     }
     profile.Checks=kept;
     profile.Favorites=retained;
    }
+   if(!refresh || info==null || profile.Info==null || info.Expire!=profile.Info.Expire) {profile.WarnedExpiry=0;profile.WarnedDays=0;}
    profile.Name=clean; profile.Subscription=url; profile.DirectUrl=directUrl;
    profile.LocalImport=localImport;
    profile.Info=info; profile.Servers=servers; profile.Selected=selected; Apply(settings,profile);

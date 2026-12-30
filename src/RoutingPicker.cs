@@ -14,13 +14,24 @@ namespace Luna {
   readonly TextBox search=new TextBox { Dock=DockStyle.Top,BorderStyle=BorderStyle.None,AccessibleName="Поиск приложений" };
   readonly ListView list;
   readonly Label status=new Label { Dock=DockStyle.Bottom,Height=34,TextAlign=ContentAlignment.MiddleLeft,Text="Читаем ярлыки меню «Пуск»…" };
-  readonly PickerButton add=new PickerButton("Добавить",106,true) { Enabled=false };
+  readonly DialogButton add=new DialogButton("Добавить",106,true) { Enabled=false };
   readonly Font menuFont=UiFonts.Native(10);
   readonly Font headingFont=UiFonts.Get(21,true);
   readonly HashSet<string> existing;
   Entry[] entries=new Entry[0];
   internal string[] SelectedPaths { get; private set; }
-  internal string SelectedDomain { get; private set; }
+  internal string[] SelectedDomains { get; private set; }
+  internal static string[] ParseDomains(string text,IEnumerable<string> existing) {
+   var known=new HashSet<string>(existing,StringComparer.OrdinalIgnoreCase);
+   var result=new List<string>();
+   foreach(string item in text.Split(new[]{'\r','\n',',',';',' ','\t'},StringSplitOptions.RemoveEmptyEntries)) {
+    string domain=NetworkPolicy.NormalizeDomain(item);
+    if(known.Add(domain)) result.Add(domain);
+    if(known.Count>64) throw new SafeException("Можно выбрать до 64 сайтов.");
+   }
+   if(result.Count==0) throw new SafeException("Нет новых сайтов для добавления.");
+   return result.ToArray();
+  }
 
   internal RoutingPicker(IEnumerable<string> existingPaths,bool sites=false) {
    existing=new HashSet<string>(existingPaths,StringComparer.OrdinalIgnoreCase);
@@ -28,8 +39,8 @@ namespace Luna {
    BackColor=Palette.Background; ForeColor=Palette.Text;
    AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi;
    FormBorderStyle=FormBorderStyle.None;
-   ClientSize=sites?new Size(560,248):new Size(720,460);
-   MinimumSize=sites?new Size(480,248):new Size(560,365);
+   ClientSize=sites?new Size(560,320):new Size(720,460);
+   MinimumSize=sites?new Size(480,320):new Size(560,365);
    MinimizeBox=MaximizeBox=false; ShowInTaskbar=ShowIcon=false; Padding=new Padding(22,16,22,18);
 
    var header=new Panel { Dock=DockStyle.Top,Height=72 };
@@ -37,12 +48,12 @@ namespace Luna {
    globe.Paint+=delegate(object sender,PaintEventArgs e) {
     e.Graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
     float size=globe.Width-14;
-    Dashboard.Symbol(e.Graphics,new RectangleF(0,5,size,size),ForeColor);
+    Dashboard.Symbol(e.Graphics,new RectangleF(0,5,size,size));
    };
    var heading=new Label { Dock=DockStyle.Top,Height=30,Text=Text,Font=headingFont };
    var description=new Label { Dock=DockStyle.Fill,Text=sites?"Раздельное туннелирование  ·  Сайты":"Раздельное туннелирование  ·  Меню «Пуск»",ForeColor=Palette.Muted };
    var closeArea=new Panel { Dock=DockStyle.Right,Width=38 };
-   var close=new PickerButton("",36,false,captionClose:true) { AccessibleName="Закрыть",DialogResult=DialogResult.Cancel };
+   var close=new DialogButton("",36,false,captionClose:true) { AccessibleName="Закрыть",DialogResult=DialogResult.Cancel };
    closeArea.Controls.Add(close);
    header.Controls.AddRange(new Control[]{description,heading,globe,closeArea});
    foreach(Control part in new Control[]{header,heading,description,globe}) part.MouseDown+=DragHeader;
@@ -50,7 +61,12 @@ namespace Luna {
    var filter=new Panel { Dock=DockStyle.Top,Height=55 };
    var field=new Panel { Dock=DockStyle.Top,Height=40,Padding=new Padding(38,10,12,0) };
    search.BackColor=Palette.Surface; search.ForeColor=Palette.Text;
-   if(sites) search.AccessibleName="Домен или ссылка на сайт";
+   if(sites) {
+    search.AccessibleName="Домены или ссылки на сайты";
+    search.Multiline=true;search.AcceptsReturn=true;search.Height=90;search.ScrollBars=ScrollBars.Vertical;
+    DialogField.StyleScrollbars(search);
+    field.Height=110;filter.Height=120;
+   }
    field.Paint+=delegate(object sender,PaintEventArgs e) {
     var g=e.Graphics;
     g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -77,7 +93,7 @@ namespace Luna {
 
    var buttons=new Panel { Dock=DockStyle.Bottom,Height=38 };
    var actions=new FlowLayoutPanel { Dock=DockStyle.Right,Width=230,FlowDirection=FlowDirection.RightToLeft,WrapContents=false };
-   var cancel=new PickerButton("Отмена",100,false) { DialogResult=DialogResult.Cancel };
+   var cancel=new DialogButton("Отмена",100,false) { DialogResult=DialogResult.Cancel };
    actions.Controls.AddRange(new Control[]{add,cancel});
    buttons.Controls.Add(actions);
    status.ForeColor=Palette.Muted;
@@ -88,11 +104,12 @@ namespace Luna {
     return;
    }
 
-   var browse=new PickerButton("Выбрать файл…",162,false) { Dock=DockStyle.Left };
+   var browse=new DialogButton("Выбрать файл…",162,false) { Dock=DockStyle.Left };
    buttons.Controls.Add(browse);
    list=new ListView { Dock=DockStyle.Fill,View=View.Details,HeaderStyle=ColumnHeaderStyle.None,
     FullRowSelect=true,HideSelection=false,ShowItemToolTips=true,OwnerDraw=true,
     BorderStyle=BorderStyle.None,AccessibleName="Приложения из меню Пуск" };
+   DialogField.StyleScrollbars(list);
    StyleList();
    var columns=new Panel { Dock=DockStyle.Top,Height=29,BackColor=Palette.Surface,ForeColor=Palette.Muted };
    columns.Controls.AddRange(new Control[]{
@@ -122,7 +139,7 @@ namespace Luna {
   }
 
   void ConfigureSiteInput() {
-   const string hint="Правило применяется к домену и его поддоменам.";
+   const string hint="По одному домену на строку. Поддомены включаются.";
    status.Text=hint;
    search.TextChanged+=delegate {
     add.Enabled=!string.IsNullOrWhiteSpace(search.Text);
@@ -131,12 +148,10 @@ namespace Luna {
    };
    add.Click+=delegate {
     try {
-     string domain=NetworkPolicy.NormalizeDomain(search.Text);
-     if(existing.Contains(domain)) throw new SafeException("Этот сайт уже в списке.");
-     SelectedDomain=domain;
+     SelectedDomains=ParseDomains(search.Text,existing);
      DialogResult=DialogResult.OK;
     } catch(SafeException e) {
-     status.ForeColor=Palette.Light?Color.FromArgb(153,34,46):Color.FromArgb(241,132,142);
+     status.ForeColor=Palette.Light?LightPalette.Unavailable:Color.FromArgb(241,132,142);
      status.Text=e.Message;
      search.Focus();
     }
@@ -178,34 +193,6 @@ namespace Luna {
   [DllImport("user32.dll")] static extern bool ReleaseCapture();
   [DllImport("user32.dll",CharSet=CharSet.Unicode)]
   static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,string text);
-
-  sealed class PickerButton : Button {
-   readonly bool primary,captionClose;
-   bool hover;
-   internal PickerButton(string text,int width,bool primary,bool captionClose=false) {
-    this.primary=primary;
-    this.captionClose=captionClose;
-    Text=text; Size=new Size(width,36); Margin=new Padding(5,0,0,0);
-    FlatStyle=FlatStyle.Flat;
-    MouseEnter+=delegate { hover=true; Invalidate(); };
-    MouseLeave+=delegate { hover=false; Invalidate(); };
-   }
-   protected override void OnPaint(PaintEventArgs e) {
-    e.Graphics.Clear(Parent.BackColor);
-    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-    if(captionClose) {
-     Dashboard.DrawCloseButton(e.Graphics,ClientRectangle,hover || Focused);
-     return;
-    }
-    var bounds=new RectangleF(.5f,.5f,Width-1,Height-1);
-    var background=primary && Enabled?Palette.Accent:(hover && Enabled?Palette.Hover:Palette.SurfaceBottom);
-    Dashboard.Fill(e.Graphics,bounds,background,10);
-    Dashboard.Line(e.Graphics,bounds,Focused?Palette.Muted:Palette.Border,10);
-    var text=Enabled?(primary?Palette.OnAccent:Palette.Text):Palette.Muted;
-    TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,text,
-     TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
-   }
-  }
 
   void StyleList() {
    Color surface=Palette.SurfaceBottom,muted=Palette.Muted,selected=Palette.Selection;

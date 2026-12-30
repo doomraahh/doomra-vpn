@@ -1,4 +1,4 @@
-param([string]$OutputDirectory='dist-v0.75')
+param([string]$OutputDirectory='dist-v1.06')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 New-Item -ItemType Directory -Force cache,$OutputDirectory | Out-Null

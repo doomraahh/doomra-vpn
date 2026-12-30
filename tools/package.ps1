@@ -1,4 +1,4 @@
-param([string]$InputDirectory='dist-v0.75',[string]$ArchivePath='releases/doomraVPN-0.75-windows-x64.zip')
+param([string]$InputDirectory='dist-v1.06',[string]$ArchivePath='releases/doomraVPN-1.06-windows-x64.zip')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 $stage=(Resolve-Path -LiteralPath $InputDirectory).Path

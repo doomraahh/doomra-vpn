@@ -7,6 +7,11 @@ using System.Threading;
 using System.Threading.Tasks;
 namespace Luna {
  internal static class CoreCheckReliabilityTests {
+  const int HelperReadyMs=5000;
+  // Check's real clock includes Process.Start. Leave time for the fixture to
+  // publish both PIDs, then require an actual stall before the deadline.
+  const int CheckTimeoutMs=HelperReadyMs+1000;
+  const int StopAllowanceMs=3500;
   static string Root { get {return AppDomain.CurrentDomain.BaseDirectory;} }
   static string Hash(string path) {using(var input=File.OpenRead(path)) using(var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();}
   static IDisposable Acquire(string path,string hash,CancellationToken token) {
@@ -26,9 +31,11 @@ namespace Luna {
    string source=@"using System;using System.IO;using System.Diagnostics;using System.Threading;class CheckHelper {
     static void Main(string[] args) {
      if(args.Length==1) {Thread.Sleep(60000);return;}
+     if(args[1]==""input"") File.WriteAllText(args[0]+"".ready"","""");
      Console.ReadLine();
      var child=Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,""sleep"") {UseShellExecute=false,CreateNoWindow=true});
-     File.WriteAllText(args[0],Process.GetCurrentProcess().Id+"",""+child.Id);
+     File.WriteAllText(args[0]+"".tmp"",Process.GetCurrentProcess().Id+"",""+child.Id);
+     File.Move(args[0]+"".tmp"",args[0]);
      if(args[1]==""exit-parent"") return;
      Thread.Sleep(60000);
     }
@@ -40,25 +47,39 @@ namespace Luna {
    return path;
   }
   static bool Exited(int pid) {try {using(var process=Process.GetProcessById(pid)) return process.WaitForExit(3000);} catch(ArgumentException) {return true;}}
+  static void WaitForSignal(string signal,Task<string> operation=null) {
+   var watch=Stopwatch.StartNew();
+   while(!File.Exists(signal)) {
+    if(operation!=null && operation.IsCompleted)
+     throw new Exception("Check ended before helper readiness: "+operation.GetAwaiter().GetResult());
+    if(watch.ElapsedMilliseconds>=HelperReadyMs) throw new TimeoutException("Helper readiness exceeded "+HelperReadyMs+" ms.");
+    Thread.Sleep(10);
+   }
+  }
+  static void RemoveSignals(string signal) {
+   File.Delete(signal);File.Delete(signal+".tmp");File.Delete(signal+".ready");
+  }
   static void BoundedStartupInput(string helper,bool cancel,Action<bool> assert) {
    string signal=Path.Combine(Root,"input-"+Guid.NewGuid().ToString("N")+".txt");
    using(var cancellation=new CancellationTokenSource())
-   using(var process=Process.Start(new ProcessStartInfo(helper,"\""+signal+"\" hang") {UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true})) {
+   using(var process=Process.Start(new ProcessStartInfo(helper,"\""+signal+"\" input") {UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true})) {
     var job=Native.GuardChild(process);
-    var writing=Task.Run(delegate {
-     try {
-      var method=typeof(CoreProcess).GetMethod("WriteInput",BindingFlags.NonPublic|BindingFlags.Static,null,new[]{typeof(Process),typeof(string),typeof(CancellationToken),typeof(int),typeof(string)},null);
-      string config="go\n"+new string('x',4*1024*1024);
-      if(method==null) {using(var input=process.StandardInput) input.Write(config);}
-      else ((Task)method.Invoke(null,new object[]{process,config,cancellation.Token,cancel?5000:500,"input timeout"})).GetAwaiter().GetResult();
-      return "success";
-     } catch(OperationCanceledException) {return "canceled";} catch(SafeException e) {return e.Message;}
-    });
+    Task<string> writing=null;
     try {
-     var watch=Stopwatch.StartNew();while(!File.Exists(signal) && watch.ElapsedMilliseconds<4000) Thread.Sleep(10);assert(File.Exists(signal));
+     WaitForSignal(signal+".ready");
+     writing=Task.Run(delegate {
+      try {
+       var method=typeof(CoreProcess).GetMethod("WriteInput",BindingFlags.NonPublic|BindingFlags.Static,null,new[]{typeof(Process),typeof(string),typeof(CancellationToken),typeof(int),typeof(string)},null);
+       string config="go\n"+new string('x',4*1024*1024);
+       if(method==null) {using(var input=process.StandardInput) input.Write(config);}
+       else ((Task)method.Invoke(null,new object[]{process,config,cancellation.Token,cancel?5000:500,"input timeout"})).GetAwaiter().GetResult();
+       return "success";
+      } catch(OperationCanceledException) {return "canceled";} catch(SafeException e) {return e.Message;}
+     });
+     WaitForSignal(signal);
      if(cancel)cancellation.Cancel();
      assert(writing.Wait(1500));assert(writing.Result==(cancel?"canceled":"input timeout"));
-    } finally {CoreProcess.Stop(process,job);try {writing.Wait(3000);} catch {} File.Delete(signal);}
+    } finally {CoreProcess.Stop(process,job);try {if(writing!=null) writing.Wait(3000);} catch {} RemoveSignals(signal);}
    }
   }
   static void BoundedCheck(string helper,bool cancel,bool parentExits,Action<bool> assert) {
@@ -66,21 +87,30 @@ namespace Luna {
    using(var core=VerifiedCore.Acquire(helper,Hash(helper),"missing","mismatch",CancellationToken.None))
    using(var cancellation=new CancellationTokenSource()) {
     var info=new ProcessStartInfo(helper,"\""+signal+"\" "+(parentExits?"exit-parent":"hang")) {UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true};
-    var watch=Stopwatch.StartNew();
-    var checking=Task.Run(delegate {
-     try {CoreProcess.Check(core,info,"go\n"+(parentExits?"":new string('x',4*1024*1024)),cancellation.Token,cancel?5000:1000,"bounded timeout","safe rejection");return "success";}
+    string config="go\n"+(parentExits?"":new string('x',4*1024*1024));
+    int deadline=cancel?CheckTimeoutMs+StopAllowanceMs:CheckTimeoutMs;
+    var watch=new Stopwatch();
+    // Keep the blocking Check off the pool used to drain the redirected pipes.
+    var checking=Task.Factory.StartNew(delegate {
+     watch.Start();
+     try {CoreProcess.Check(core,info,config,cancellation.Token,deadline,"bounded timeout","safe rejection");return "success";}
      catch(OperationCanceledException) {return "canceled";} catch(SafeException e) {return e.Message;}
-    });
+     finally {watch.Stop();}
+    },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
     try {
-     while(!File.Exists(signal) && !checking.IsCompleted && watch.ElapsedMilliseconds<4000) Thread.Sleep(10);
-     assert(File.Exists(signal));
+     WaitForSignal(signal,checking);
      string[] pids=File.ReadAllText(signal).Split(',');
+     int parent=int.Parse(pids[0]),child=int.Parse(pids[1]);
+     if(parentExits) assert(Exited(parent));
+     assert(!checking.IsCompleted);
      assert(Blocked(delegate {using(var file=new FileStream(helper,FileMode.Open,FileAccess.Write,FileShare.ReadWrite)) file.WriteByte(0);}));
      assert(Blocked(delegate {File.Delete(helper);}));
      if(cancel) cancellation.Cancel();
-     assert(checking.Wait(5000));assert(checking.Result==(cancel?"canceled":"bounded timeout"));
-     assert(watch.ElapsedMilliseconds<4500);assert(Exited(int.Parse(pids[0])));assert(Exited(int.Parse(pids[1])));
-    } finally {cancellation.Cancel();checking.Wait(6000);File.Delete(signal);}
+     assert(checking.Wait((cancel?0:deadline)+StopAllowanceMs));
+     assert(checking.Result==(cancel?"canceled":"bounded timeout"));
+     if(!cancel) assert(watch.ElapsedMilliseconds>=deadline && watch.ElapsedMilliseconds<deadline+StopAllowanceMs);
+     assert(Exited(parent));assert(Exited(child));
+    } finally {cancellation.Cancel();try {checking.Wait(6000);} finally {RemoveSignals(signal);}}
    }
   }
   internal static void Run(Action<string,Action> test,Action<bool> assert) {

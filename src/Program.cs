@@ -4,7 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Windows.Forms;
-[assembly: System.Reflection.AssemblyFileVersion("0.75.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.06.0.0")]
 namespace Luna {
  static class Program {
   [STAThread] static int Main(string[] args) {

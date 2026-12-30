@@ -58,6 +58,10 @@ namespace Luna {
    ServerCheckResult r;
    return Checks.TryGetValue(server,out r) && r.Text=="Доступен" && r.LatencyMilliseconds.HasValue?r.LatencyMilliseconds.Value:int.MaxValue;
   }
+  bool Stale(Server server,DateTimeOffset now) {
+   ServerCheckResult r;
+   return Checks.TryGetValue(server,out r) && r.IsStale(now);
+  }
   internal void Rebuild(bool keepCursor) {
    var cursor=keepCursor && CursorRow>=0 && CursorRow<Items.Count?Items[CursorRow]:null;
    IEnumerable<Server> rows=source;
@@ -68,10 +72,12 @@ namespace Luna {
     if(SearchIndex==null) rows=Enumerable.Empty<Server>();
     else rows=rows.Where(s=>terms.All(term=>SearchIndex[s].Contains(term)));
    }
+   // Take one snapshot for the whole sort, even on a large subscription.
+   var now=DateTimeOffset.UtcNow;
    switch(Order) {
     case ServerOrder.Pinned: if(Favorites.Count>0) rows=rows.OrderByDescending(Favorites.Contains); break;
-    case ServerOrder.Latency: rows=rows.OrderBy(Latency).ThenBy(Availability); break;
-    case ServerOrder.Availability: rows=rows.OrderBy(Availability).ThenBy(Latency); break;
+    case ServerOrder.Latency: rows=rows.OrderBy(s=>Stale(s,now)).ThenBy(Latency).ThenBy(Availability); break;
+    case ServerOrder.Availability: rows=rows.OrderBy(s=>Stale(s,now)).ThenBy(Availability).ThenBy(Latency); break;
     case ServerOrder.Name: rows=rows.OrderBy(Dashboard.ServerTitle,StringComparer.CurrentCultureIgnoreCase); break;
    }
    Items=rows.ToList(); Selected=Items.IndexOf(active); Hover=-1;

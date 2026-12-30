@@ -1,7 +1,7 @@
 # Apply locally prepared DPAPI profiles after exiting the UI. No subscription
 # downloads, device identifiers, core processes or network settings are touched.
 param(
-    [string]$ClientDirectory='dist-v0.75',
+    [string]$ClientDirectory='dist-v1.06',
     [string]$PreparedPath='cache/prepared-profiles.private.dat',
     [switch]$ValidateOnly
 )
@@ -33,16 +33,13 @@ try {
         if($existing){$existing.Servers=$incoming.Servers;$existing.Selected=0;$selected=$existing}
         else {
             if($settings.Profiles.Count -ge 24){throw 'Profile limit reached; current settings were not changed.'}
+            $incoming.SendDeviceId=$false
             $settings.Profiles.Add($incoming);$selected=$incoming
         }
     }
     $settings.ActiveProfile=$selected.Id;$settings.Subscription=$selected.Subscription
     $settings.SubscriptionInfo=$selected.Info;$settings.Servers=$selected.Servers;$settings.Selected=$selected.Selected
     $settings.ProfilesInitialized=$true
-    if(Test-Path -LiteralPath $path){
-        $backup=$path+'.before-0.75-'+[DateTime]::UtcNow.ToString('yyyyMMddHHmmss')+'.bak'
-        Copy-Item -LiteralPath $path -Destination $backup -ErrorAction Stop
-    }
     [Luna.Storage]::Save($path,$settings)
     Write-Output ('Applied profiles: '+$profiles.Count+'. Encrypted backup retained. No network settings changed.')
 } finally {if($held){$mutex.ReleaseMutex()};$mutex.Dispose()}

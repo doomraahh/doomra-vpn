@@ -1,7 +1,7 @@
 # Windows PowerShell 5.1: no subscription fetch and no core run/TUN.
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$folder=Join-Path $root 'dist-v0.75'
+$folder=Join-Path $root 'dist-v1.06'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $folder 'doomraVPN.exe'))
 try {
     $settings=[Luna.Storage]::Load((Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'LunaVPN/settings.dat'))

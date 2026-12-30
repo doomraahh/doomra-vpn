@@ -3,6 +3,17 @@ using System.Collections.Generic;
 namespace Luna {
  internal static class NetworkPolicyTests {
   internal static void Run(Action<string,Action> test,Action<bool> assert) {
+   test("Windows TUN uses the doomraVPN name for native and Xray connections",delegate {
+    var server=Subscriptions.Parse("trojan://test@example.net:443").Servers[0];
+    foreach(var proxy in new[]{null,XrayBridge.Socks(10808,"check","synthetic-check")}) {
+     string json=NetworkPolicy.Apply(Configuration.Build(server,proxy),new NetworkPolicy(),null);
+     var config=Json.Read<Dictionary<string,object>>(json);
+     var tun=(Dictionary<string,object>)((System.Collections.ArrayList)config["inbounds"])[0];
+     assert((string)tun["type"]=="tun" && (string)tun["interface_name"]=="doomraVPN-TUN");
+     assert((string)tun["interface_name"]==Configuration.InterfaceName);
+     Configuration.Check(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"sing-box.exe"),json);
+    }
+   });
    test("Application include keeps shared Windows DNS independent of VPN and strict routing",delegate {
     var server=Subscriptions.Parse("trojan://test@example.net:443").Servers[0];
     foreach(bool kill in new[]{false,true}) foreach(string mode in new[]{"include","exclude","all"}) {

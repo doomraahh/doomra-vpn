@@ -2,7 +2,7 @@
 param([switch]$RemoveDirectDetour)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$folder=Join-Path $root 'dist-v0.75'
+$folder=Join-Path $root 'dist-v1.06'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $folder 'doomraVPN.exe'))
 $server=[Luna.Subscriptions]::Parse('trojan://synthetic@127.0.0.1:443').Servers[0]
 $config=[Luna.Configuration]::Build($server) | ConvertFrom-Json

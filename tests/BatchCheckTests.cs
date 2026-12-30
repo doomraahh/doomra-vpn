@@ -39,8 +39,20 @@ namespace Luna {
   static Server Shadow(int port,string password) {return new Server {Protocol="ss",Host="127.0.0.1",Port=port,Method="aes-128-gcm",Password=password};}
   sealed class ReservedPorts : IDisposable {
    readonly List<TcpListener> listeners=new List<TcpListener>();
-   internal int Next() {var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();listeners.Add(listener);return ((IPEndPoint)listener.LocalEndpoint).Port;}
-   public void Dispose() {foreach(var listener in listeners) listener.Stop();listeners.Clear();}
+   readonly List<UdpClient> datagrams=new List<UdpClient>();
+   internal int Next() {
+    // The synthetic Shadowsocks server binds both transports on the same port.
+    for(int attempt=0;attempt<64;attempt++) {
+     var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();listeners.Add(listener);
+     var endpoint=(IPEndPoint)listener.LocalEndpoint;
+     try {datagrams.Add(new UdpClient(endpoint));return endpoint.Port;} catch(SocketException) {}
+    }
+    throw new Exception("No dual TCP/UDP loopback test port available");
+   }
+   public void Dispose() {
+    foreach(var listener in listeners) listener.Stop();listeners.Clear();
+    foreach(var udp in datagrams) udp.Close();datagrams.Clear();
+   }
   }
   static async Task<byte[]> Read(System.IO.Stream stream,int count,CancellationToken token) {
    var bytes=new byte[count];int offset=0;
@@ -191,15 +203,18 @@ namespace Luna {
     }}finally {System.IO.File.Move(backup,path);}
    });
    test("All 128 batch listeners are ready before real probes begin",delegate {
-    int remotePort=TransportRoundtripTests.Port();
-    string native=Json.Write(O("log",O("level","fatal"),"inbounds",new object[]{O("type","shadowsocks","listen","127.0.0.1","listen_port",remotePort,"method","aes-128-gcm","password","synthetic")},"outbounds",new object[]{O("type","direct")}));
-    using(var origin=new Origin()) using(var remote=new TransportRoundtripTests.Core(native,false,remotePort)) using(var timeout=new CancellationTokenSource(20000)) {
-     int available=0;var before=CoreIds();
-     ServerCheckBatch.Run(Enumerable.Range(0,128).Select(i=>Shadow(remotePort,"synthetic")).ToList(),(index,result)=> {if(result.LatencyMilliseconds.HasValue) Interlocked.Increment(ref available);},timeout.Token,async (port,credentials,token)=> {
-      
-      return await Fetch(port,credentials,origin.Port,token);
-     }).GetAwaiter().GetResult();
-     assert(available==128 && !CoreIds().Any(id=>!before.Contains(id)));
+    using(var origin=new Origin()) {
+     // Select a free TCP port after binding the origin. Fetch uses TCP only,
+     // and an unrelated UDP listener may already own the same port number.
+     int remotePort=TransportRoundtripTests.Port();
+     string native=Json.Write(O("log",O("level","fatal"),"inbounds",new object[]{O("type","shadowsocks","network","tcp","listen","127.0.0.1","listen_port",remotePort,"method","aes-128-gcm","password","synthetic")},"outbounds",new object[]{O("type","direct")}));
+     using(var remote=new TransportRoundtripTests.Core(native,false,remotePort)) using(var timeout=new CancellationTokenSource(20000)) {
+      int available=0;var before=CoreIds();
+      ServerCheckBatch.Run(Enumerable.Range(0,128).Select(i=>Shadow(remotePort,"synthetic")).ToList(),(index,result)=> {if(result.LatencyMilliseconds.HasValue) Interlocked.Increment(ref available);},timeout.Token,async (port,credentials,token)=> {
+       return await Fetch(port,credentials,origin.Port,token);
+      }).GetAwaiter().GetResult();
+      assert(available==128 && !CoreIds().Any(id=>!before.Contains(id)));
+     }
     }
    });
    test("Locked optional Xray file does not disable native batch rows",delegate {

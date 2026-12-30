@@ -10,7 +10,25 @@ namespace Luna {
  public static class Configuration {
   public const string CoreVersion="1.14.4";
   public const string CoreHash="8f30682ee198855440d2a7fe070d5d3653793b2d01bb8c85eea88f93bbe7c8b9";
-  public const string InterfaceName="LunaVPN-TUN";
+  public const string InterfaceName="doomraVPN-TUN";
+  internal const string AlternateDns="1.0.0.1";
+  internal static Dictionary<string,object> DnsOverHttps(string tag,string address,bool throughProxy) {
+   var server=Obj("type","https","tag",tag,"server",address,"path","/dns-query","tls",Obj("enabled",true,"server_name","cloudflare-dns.com"));
+   if(throughProxy) server["detour"]="proxy";
+   return server;
+  }
+  internal static string AlternateHysteriaBootstrap(string config) {
+   var root=Json.Read<Dictionary<string,object>>(config);
+   var proxy=(Dictionary<string,object>)((System.Collections.ArrayList)root["outbounds"])[0];
+   IPAddress address;
+   if((string)proxy["type"]!="hysteria2" || IPAddress.TryParse((string)proxy["server"],out address)) return config;
+   // Only the VPN server name uses this direct lookup. Leave tunnel DNS and
+   // the shared Windows resolver of application include mode unchanged.
+   var dns=(Dictionary<string,object>)root["dns"];
+   ((System.Collections.ArrayList)dns["servers"]).Add(DnsOverHttps("bootstrap-alt",AlternateDns,false));
+   ((Dictionary<string,object>)proxy["domain_resolver"])["server"]="bootstrap-alt";
+   return Json.Write(root);
+  }
   public static Dictionary<string,object> Obj(params object[] pairs) { var d=new Dictionary<string,object>(); for(int i=0;i<pairs.Length;i+=2) d.Add((string)pairs[i],pairs[i+1]); return d; }
   public static string Build(Server s) { return Build(s,null); }
   public static string Build(Server s,Dictionary<string,object> proxyOverride) {
@@ -18,8 +36,8 @@ namespace Luna {
    Subscriptions.CheckProviderNotice(s.Name);
    var proxy=proxyOverride??BuildOutbound(s);
    var dns=Obj("servers",new object[]{
-    Obj("type","https","tag","remote","server","1.1.1.1","path","/dns-query","tls",Obj("enabled",true,"server_name","cloudflare-dns.com"),"detour","proxy"),
-    Obj("type","https","tag","bootstrap","server","1.1.1.1","path","/dns-query","tls",Obj("enabled",true,"server_name","cloudflare-dns.com"))
+    DnsOverHttps("remote","1.1.1.1",true),
+    DnsOverHttps("bootstrap","1.1.1.1",false)
    },"final","remote","strategy","prefer_ipv4");
    var tun=Obj("type","tun","tag","tun-in","interface_name",InterfaceName,"address",new[]{"172.30.87.1/30","fd87:6c75:6e61::1/126"},"mtu",1500,"auto_route",true,"strict_route",true,"dns_mode","hijack","stack","mixed");
    var bypass=new System.Collections.Generic.List<string>();

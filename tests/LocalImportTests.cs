@@ -13,7 +13,7 @@ namespace Luna {
    test("Local preview requires revalidation after editing and commits only the reviewed subset",delegate {
     var context=System.Threading.SynchronizationContext.Current;
     try {
-    foreach(ThemeMode theme in new[]{ThemeMode.Dark,ThemeMode.Light,ThemeMode.Black}) {
+    foreach(ThemeMode theme in Enum.GetValues(typeof(ThemeMode))) {
      var original=Palette.Theme;Palette.Theme=theme;
      try {using(var dialog=new LocalImportDialog("Local",false)) {
       var handle=dialog.Handle;assert(!dialog.CanImport);

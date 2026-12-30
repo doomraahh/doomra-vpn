@@ -43,6 +43,9 @@ namespace Luna {
    foreach(var group in aliases.GroupBy(pair=>pair.Value))
     searchNames[group.Key]=group.Key+" "+string.Join(" ",group.Select(pair=>pair.Key));
   }
+  internal static string DisplayName(string code) {
+   string value; return code!=null && names.TryGetValue(code,out value)?value:null;
+  }
   internal static string SearchNames(string code) {
    string value; return searchNames.TryGetValue(code,out value)?value:code;
   }

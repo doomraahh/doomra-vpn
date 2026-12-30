@@ -1,4 +1,4 @@
-#define AppVersion "0.75"
+#define AppVersion "1.06"
 #ifndef Stage
   #error Pass /DStage pointing to the verified build directory
 #endif

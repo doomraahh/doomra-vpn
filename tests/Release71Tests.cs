@@ -26,7 +26,7 @@ namespace Luna {
    Directory.CreateDirectory(folder);
    string path=Path.Combine(folder,"settings.dat");
    try { body(path); }
-   finally { if(File.Exists(path)) File.Delete(path); Directory.Delete(folder); }
+   finally { File.Delete(Storage.Backup(path)); if(File.Exists(path)) File.Delete(path); Directory.Delete(folder); }
   }
   static void Set(MainForm form,string name,object value) { typeof(MainForm).GetField(name,Hidden).SetValue(form,value); }
   static object Get(MainForm form,string name) { return typeof(MainForm).GetField(name,Hidden).GetValue(form); }
@@ -229,8 +229,11 @@ namespace Luna {
       var handle=form.Handle; var d=(DashboardDetails)Get(form,"details");
       assert(d.ProtectionText.Contains("приложения (1)"));
       Call(form,"RunAction","settings"); Call(form,"RunAction","split-sites");
+      assert(!s.Network.ByDomain && !s.Network.NeedsSelection);
+      Call(form,"RunAction","route-sites-include");
       assert(s.Network.NeedsSelection && d.ProtectionText.Contains("Не выбраны сайты"));
-      Call(form,"RunAction","split-apps"); assert(!s.Network.NeedsSelection);
+      Call(form,"RunAction","split-apps");assert(s.Network.NeedsSelection);
+      Call(form,"RunAction","route-apps-include");assert(!s.Network.NeedsSelection);
       Call(form,"RunAction","app-remove:0"); assert(s.Network.NeedsSelection);
       Call(form,"RunAction","route-exclude"); assert(!s.Network.NeedsSelection && d.ProtectionText.Contains("Весь трафик"));
      }

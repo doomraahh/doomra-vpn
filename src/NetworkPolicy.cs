@@ -14,13 +14,32 @@ namespace Luna {
   internal List<string> RoutingEntries { get { return ByDomain?Domains:Applications; } }
   internal bool NeedsSelection { get { return Mode=="include" && RoutingEntries.Count==0; } }
   internal string SelectionHint { get { return ByDomain?"Добавьте хотя бы один сайт":"Добавьте хотя бы одно приложение"; } }
-  internal string Summary {
+  internal string Scope {
    get {
     string scope="Весь трафик";
     if(Mode=="include") scope=(ByDomain?"Только сайты":"Только приложения")+" ("+RoutingEntries.Count+")";
     if(Mode=="exclude" && RoutingEntries.Count>0) scope=(ByDomain?"Все сайты, кроме ":"Все приложения, кроме ")+RoutingEntries.Count;
     if(NeedsSelection) scope=ByDomain?"Не выбраны сайты":"Не выбраны приложения";
-    return scope+"  ·  Kill switch "+(KillSwitch?"вкл.":"выкл.");
+    return scope;
+   }
+  }
+  internal string CardScope {
+   get {
+    if(Mode=="all" || (Mode=="exclude" && RoutingEntries.Count==0)) return "Весь трафик";
+    if(Mode=="exclude") return ByDomain?"Все, кроме выбранных сайтов":"Все, кроме выбранных приложений";
+    return ByDomain?"Только выбранные сайты":"Только выбранные приложения";
+   }
+  }
+  internal string Brief {
+   get {
+    string area=Mode=="all" || (Mode=="exclude" && RoutingEntries.Count==0)?"Весь трафик":
+     (Mode=="include"?"Только ":"Кроме ")+RoutingEntries.Count+(ByDomain?" сайт.":" прил.");
+    return area+" · KS "+(KillSwitch?"вкл.":"выкл.");
+   }
+  }
+  internal string Summary {
+   get {
+    return Scope+"  ·  Kill switch "+(KillSwitch?"вкл.":"выкл.");
    }
   }
   internal bool SameRules(NetworkPolicy other) {
@@ -125,20 +144,29 @@ namespace Luna {
     if(p.ByDomain) {
      rules.Add(Configuration.Obj("action","sniff","sniffer",new[]{"http","tls","quic"}));
      rules.Add(Configuration.Obj("domain_suffix",p.Domains.ToArray(),"action","route","outbound",outbound));
-     ConfigureDomainDns(config,p.Domains.ToArray());
     } else rules.Add(Configuration.Obj("process_path",p.ApplicationPaths(),"action","route","outbound",outbound));
    }
    route["rules"]=rules.ToArray(); route["final"]=p.Mode=="include"?"direct":"proxy";
+   if(config.ContainsKey("dns")) ConfigureTunnelDns((Dictionary<string,object>)config["dns"],p);
    return Json.Write(config);
   }
-  static void ConfigureDomainDns(Dictionary<string,object> config,string[] domains) {
-   var dns=(Dictionary<string,object>)config["dns"];
+  static void ConfigureTunnelDns(Dictionary<string,object> dns,NetworkPolicy policy) {
+   if((string)dns["final"]!="remote") return;
    var servers=((System.Collections.IEnumerable)dns["servers"]).Cast<object>().ToList();
-   servers.Add(Configuration.Obj("type","fakeip","tag","site-dns","inet4_range","198.18.0.0/15","inet6_range","fd87:6c75:6e62::/48"));
+   var rules=new List<object>();
+   if(policy.ByDomain && policy.Mode!="all" && policy.Domains.Count>0) {
+    servers.Add(Configuration.Obj("type","fakeip","tag","site-dns","inet4_range","198.18.0.0/15","inet6_range","fd87:6c75:6e62::/48"));
+    rules.Add(Configuration.Obj("domain_suffix",policy.Domains.ToArray(),"query_type",new[]{"A","AAAA"},"action","route","server","site-dns","rewrite_ttl",1));
+   }
+   // Both DoH endpoints go through the same VPN. Never fall back to bootstrap
+   // for tunnel queries or retry a valid negative answer on the other address.
+   servers.Add(Configuration.DnsOverHttps("remote-alt",Configuration.AlternateDns,true));
+   rules.Add(Configuration.Obj("action","evaluate","server","remote","timeout","2s"));
+   rules.Add(Configuration.Obj("match_response",true,"response_rcode","NOERROR","action","respond"));
+   rules.Add(Configuration.Obj("match_response",true,"response_rcode","NXDOMAIN","action","respond"));
+   rules.Add(Configuration.Obj("action","route","server","remote-alt","timeout","3s"));
    dns["servers"]=servers.ToArray();
-   dns["rules"]=new object[]{
-    Configuration.Obj("domain_suffix",domains,"query_type",new[]{"A","AAAA"},"action","route","server","site-dns","rewrite_ttl",1)
-   };
+   dns["rules"]=rules.ToArray();
   }
  }
 }
